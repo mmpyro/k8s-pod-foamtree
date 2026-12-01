@@ -1226,3 +1226,54 @@ def test_cross_origin_posts_are_refused(test_client, origin, refused):
 
     # Then
     assert (response.status_code == 403) is refused
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_usage_returns_metrics_server_answer(k8s_client, test_client):
+    # Given
+    answer = {'available': True, 'reason': None, 'nodes': {'n1': {'cpu': 100, 'memory': 2000.0}},
+              'pods': {'shop/web': {'cpu': 50, 'memory': 1000.0}}}
+    k8s_client.return_value.get_usage.return_value = answer
+
+    # When
+    response = test_client.get('/usage?context=prod')
+
+    # Then
+    assert response.status_code == 200
+    assert response.get_json() == answer
+    k8s_client.assert_called_with('prod', DEFAULT_PAGE_SIZE)
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_usage_passes_unavailable_metrics_through(k8s_client, test_client):
+    # Given — the UI greys the mode out on this answer
+    answer = {'available': False, 'reason': 'metrics.k8s.io answered 404: metrics-server is not installed',
+              'nodes': {}, 'pods': {}}
+    k8s_client.return_value.get_usage.return_value = answer
+
+    # When / Then
+    assert test_client.get('/usage').get_json() == answer
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_usage_returns_internal_server_error(k8s_client, test_client):
+    # Given
+    k8s_client.return_value.get_usage.side_effect = Exception('Cannot connect to k8s api')
+
+    # When
+    response = test_client.get('/usage')
+
+    # Then
+    assert response.status_code == 500
+    assert response.get_data(as_text=True) == 'Cannot connect to k8s api'
+
+
+def test_usage_in_synthetic_mode():
+    # Given
+    client = create_app(synthetic=SyntheticRegistry(churn_interval=0)).test_client()
+
+    # When
+    usage = client.get(f'/usage?context={SHOP}').get_json()
+
+    # Then
+    assert usage['available'] is True and usage['pods']

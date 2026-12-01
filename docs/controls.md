@@ -11,7 +11,8 @@ button in the header opens it.
   </figcaption>
 </figure>
 
-- **View**: the [2D map](map-2d.md) or the [3D cubes](cubes-3d.md).
+- **View**: the [2D map](map-2d.md) or the [3D cubes](cubes-3d.md), which draw requests, or the
+  [Delta and Scatter](usage.md) tabs, which compare requests with live usage (needs metrics-server).
 - **Resource**: CPU, memory, or an [extended resource](extended-resources.md) such as `nvidia.com/gpu` when the
   cluster can allocate one.
 - **Memory unit**: MiB, GiB (default), or TiB.

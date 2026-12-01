@@ -116,6 +116,7 @@ def export_data(data_dir: Path, seed: int = DEFAULT_SEED) -> None:
         nodes, pods, pdbs = cluster.get_node_resources(), cluster.get_pod_resources(), cluster.get_disruption_budgets()
         out = data_dir / context_path(c['context'])
         _write(out / 'resources.json', FoamTreeMapper(iter(nodes), pods, prices).combined())
+        _write(out / 'usage.json', cluster.get_usage())
         for node in nodes:
             _write(out / 'drain' / f'{node.name}.json', simulate_drain(node.name, nodes, pods, pdbs))
         _write(out / 'consolidation.json', simulate_consolidation(nodes, pods, pdbs))

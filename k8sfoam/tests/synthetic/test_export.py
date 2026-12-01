@@ -135,6 +135,15 @@ def test_export_precomputes_checkout_api_replicas(site):
     assert result['total'] == 16
 
 
+@pytest.mark.parametrize('path', ['demo-shop', 'gke-demo-ml-us-central1-ml-training', 'demo-platform'])
+def test_export_writes_usage_for_every_context(site, path):
+    # Given / When
+    usage = read(site / 'data' / path / 'usage.json')
+
+    # Then
+    assert usage['available'] is True and usage['pods'] and usage['nodes']
+
+
 def test_export_lists_presets_with_their_form(site):
     # Given / When
     presets = read(site / 'data' / 'fit-presets.json')

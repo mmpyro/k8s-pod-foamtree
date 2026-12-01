@@ -4,6 +4,7 @@ from kubernetes.client.rest import ApiException  # type: ignore
 from typing import List, Dict, Any, Optional, Iterator, Callable, Tuple
 from k8sfoam.src.utils.extractors import ResourcesExtractor
 from k8sfoam.src.common.dtos import DisruptionBudget, PodResources, NodeResources
+from k8sfoam.src.common.resources import convert_cpu, convert_memory
 
 DEFAULT_PAGE_SIZE = 500
 # Terminated pods (Succeeded/Failed) keep their requests in the API
@@ -31,6 +32,43 @@ def core_v1(context: Optional[str]) -> Any:
 @cache
 def policy_v1(context: Optional[str]) -> Any:
     return client.PolicyV1Api(api_client(context))
+
+
+METRICS_HINTS = {404: 'metrics-server is not installed', 503: 'metrics-server is not ready',
+                 403: 'your kubeconfig user may not list metrics.k8s.io pods and nodes'}
+
+
+@cache
+def metrics_v1(context: Optional[str]) -> Any:
+    return client.CustomObjectsApi(api_client(context))
+
+
+def _usage(usage: Dict[str, str]) -> Dict[str, float]:
+    """metrics.k8s.io quantities as millicores and decimal kB, the units of the requests."""
+    return {'cpu': convert_cpu(usage.get('cpu') or '0'), 'memory': convert_memory(usage.get('memory') or '0')}
+
+
+def list_usage(context: Optional[str]) -> Dict[str, Any]:
+    """Live cpu/memory usage of every node and pod from metrics-server.
+
+    `available` is False with a `reason` when the metrics API answers an error: 404 when
+    metrics-server is not installed, 503 when it is down, 403 when RBAC denies it.
+    Other errors (the API server unreachable) raise, as listing pods would.
+    """
+    api = metrics_v1(context)
+    try:
+        nodes = api.list_cluster_custom_object('metrics.k8s.io', 'v1beta1', 'nodes')['items']
+        pods = api.list_cluster_custom_object('metrics.k8s.io', 'v1beta1', 'pods')['items']
+    except ApiException as ex:
+        hint = METRICS_HINTS.get(ex.status, ex.reason or 'error')
+        return {'available': False, 'reason': f'metrics.k8s.io answered {ex.status}: {hint}', 'nodes': {}, 'pods': {}}
+    pod_usage = {}
+    for pod in pods:
+        containers = [_usage(c.get('usage') or {}) for c in pod.get('containers') or []]
+        pod_usage[f"{pod['metadata']['namespace']}/{pod['metadata']['name']}"] = {
+            'cpu': sum(c['cpu'] for c in containers), 'memory': sum(c['memory'] for c in containers)}
+    return {'available': True, 'reason': None, 'pods': pod_usage,
+            'nodes': {n['metadata']['name']: _usage(n.get('usage') or {}) for n in nodes}}
 
 
 def list_all(func: Callable[..., Any], page_size: int, **kwargs) -> Tuple[List[Any], Optional[str]]:
@@ -87,6 +125,9 @@ class K8sClient():
 
     def get_disruption_budgets(self) -> Optional[List[DisruptionBudget]]:
         return list_disruption_budgets(self.__current_context, self.__page_size)
+
+    def get_usage(self) -> Dict[str, Any]:
+        return list_usage(self.__current_context)
 
     def get_contexts(slef) -> List[Dict[str, Any]]:
         contexts, active = config.list_kube_config_contexts()

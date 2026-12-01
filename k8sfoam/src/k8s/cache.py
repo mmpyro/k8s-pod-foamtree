@@ -5,7 +5,7 @@ from typing import Any, Callable, Dict, List, Optional
 from kubernetes import watch  # type: ignore
 from kubernetes.client.rest import ApiException  # type: ignore
 from urllib3.exceptions import HTTPError
-from k8sfoam.src.k8s.k8s_client import core_v1, list_all, list_disruption_budgets, ACTIVE_POD_SELECTOR
+from k8sfoam.src.k8s.k8s_client import core_v1, list_all, list_disruption_budgets, list_usage, ACTIVE_POD_SELECTOR
 from k8sfoam.src.utils.extractors import ResourcesExtractor
 from k8sfoam.src.common.dtos import DisruptionBudget, NodeResources, PodResources
 
@@ -236,6 +236,10 @@ class ClusterCache():
     def get_disruption_budgets(self) -> Optional[List[DisruptionBudget]]:
         """Listed per call rather than watched: only drain-based simulations read them."""
         return list_disruption_budgets(self.__context, self.__page_size)
+
+    def get_usage(self) -> Dict[str, Any]:
+        """Read per call: metrics-server has no WATCH and refreshes every ~15 s anyway."""
+        return list_usage(self.__context)
 
     def __read(self, informer: Informer) -> List[Any]:
         try:

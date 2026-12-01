@@ -2,7 +2,7 @@ import bitmath  # type: ignore
 import pytest
 from kubernetes.client.exceptions import ApiException  # type: ignore
 from k8sfoam.src.common.dtos import DisruptionBudget
-from k8sfoam.src.k8s.k8s_client import K8sClient, api_client, core_v1, policy_v1, list_all, DEFAULT_PAGE_SIZE
+from k8sfoam.src.k8s.k8s_client import K8sClient, api_client, core_v1, metrics_v1, policy_v1, list_all, DEFAULT_PAGE_SIZE
 from unittest.mock import patch, MagicMock, call
 from k8sfoam.tests.common.mocks import create_node, create_pod, create_container, create_list, create_pdb
 from pydash import py_ as _  # type: ignore
@@ -15,6 +15,7 @@ def fresh_client_cache():
     api_client.cache_clear()
     core_v1.cache_clear()
     policy_v1.cache_clear()
+    metrics_v1.cache_clear()
 
 
 @patch('k8sfoam.src.k8s.k8s_client.config')
@@ -231,3 +232,65 @@ def test_listing_contexts_builds_no_api_client(config):
     # Then — no credentials are fetched just to fill the context picker
     config.new_client_from_config.assert_not_called()
     config.load_kube_config.assert_not_called()
+
+
+@patch('k8sfoam.src.k8s.k8s_client.config')
+@patch('k8sfoam.src.k8s.k8s_client.client')
+def test_should_return_usage_from_metrics_server(client, config):
+    # Given — metrics.k8s.io answers plain dicts, cpu in nanocores and memory in Ki
+    metrics = {
+        'nodes': {'items': [{'metadata': {'name': 'node-a'}, 'usage': {'cpu': '1500000000n', 'memory': '2000Ki'}}]},
+        'pods': {'items': [{'metadata': {'name': 'web-1', 'namespace': 'shop'}, 'containers': [
+            {'name': 'app', 'usage': {'cpu': '100m', 'memory': '1000Ki'}},
+            {'name': 'side', 'usage': {'cpu': '20000000n', 'memory': '24Ki'}}]}]},
+    }
+    client.CustomObjectsApi.return_value.list_cluster_custom_object.side_effect = \
+        lambda group, version, plural: metrics[plural]
+
+    # When
+    usage = K8sClient('prod').get_usage()
+
+    # Then — millicores and decimal kB, a pod summed over its containers
+    assert usage == {'available': True, 'reason': None,
+                     'nodes': {'node-a': {'cpu': 1500, 'memory': 2048.0}},
+                     'pods': {'shop/web-1': {'cpu': 120, 'memory': 1048.576}}}
+
+
+@pytest.mark.parametrize('status, hint', [(404, 'not installed'), (503, 'not ready'), (403, 'may not list')])
+@patch('k8sfoam.src.k8s.k8s_client.config')
+@patch('k8sfoam.src.k8s.k8s_client.client')
+def test_usage_is_unavailable_when_metrics_server_cannot_be_read(client, config, status, hint):
+    # Given — no metrics-server, a broken one, or RBAC denies it
+    client.CustomObjectsApi.return_value.list_cluster_custom_object.side_effect = ApiException(status=status)
+
+    # When
+    usage = K8sClient('prod').get_usage()
+
+    # Then
+    assert usage['available'] is False and usage['nodes'] == {} and usage['pods'] == {}
+    assert str(status) in usage['reason'] and hint in usage['reason']
+
+
+@patch('k8sfoam.src.k8s.k8s_client.config')
+@patch('k8sfoam.src.k8s.k8s_client.client')
+def test_usage_raises_when_the_cluster_is_unreachable(client, config):
+    # Given
+    client.CustomObjectsApi.return_value.list_cluster_custom_object.side_effect = ConnectionError('refused')
+
+    # When / Then
+    with pytest.raises(ConnectionError):
+        K8sClient('prod').get_usage()
+
+
+@patch('k8sfoam.src.k8s.k8s_client.config')
+@patch('k8sfoam.src.k8s.k8s_client.client')
+def test_usage_names_the_api_reason_for_an_unmapped_status(client, config):
+    # Given — an API error with no hint of its own
+    client.CustomObjectsApi.return_value.list_cluster_custom_object.side_effect = \
+        ApiException(status=500, reason='Internal Server Error')
+
+    # When
+    usage = K8sClient('prod').get_usage()
+
+    # Then — still unavailable, not a 500 from /usage
+    assert usage == {'available': False, 'reason': 'metrics.k8s.io answered 500: Internal Server Error', 'nodes': {}, 'pods': {}}

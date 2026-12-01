@@ -53,6 +53,18 @@ function nodeUsed(node, metric) {
   return (node.extUsed && node.extUsed[metric]) || 0;
 }
 
+// Live usage from metrics-server, distinct from nodeUsed (summed requests).
+// `usage` is App's lookup { nodes: {name: {cpu, mem}}, pods: {"ns/name": {cpu, mem}} }
+// in the units of the requests; null outside Delta and Scatter. metrics-server reports
+// cpu and memory only, so an extended metric, or a pod it does not know, is null.
+function podUsage(usage, pod, metric) {
+  const u = usage && usage.pods[`${pod.namespace}/${pod.name}`];
+  return u && (metric === "cpu" || metric === "mem") ? u[metric] : null;
+}
+
+// Bands live in usage.js (pure, node-tested); re-exported here for the views.
+const { USAGE_BANDS } = window.k8sUsage;
+
 // Every extended resource some node can allocate, sorted like the backend's list.
 function detectResources(nodes) {
   const names = new Set();
@@ -86,6 +98,15 @@ function fmtValue(value, metric, memUnit, capacity = false) {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
+// Raw value per display unit (millicores per core, MiB per GiB), so charts can
+// pick round ticks in the unit they print.
+function unitDiv(metric, memUnit) {
+  const kind = resourceMeta(metric).kind;
+  if (kind === "cores") return 1000;
+  if (kind === "bytes") return memUnit === "TiB" ? 1024 * 1024 : memUnit === "GiB" ? 1024 : 1;
+  return 1;
+}
+
 function unitOf(metric, memUnit) {
   const meta = resourceMeta(metric);
   if (meta.kind === "cores") return "cores";
@@ -107,5 +128,5 @@ function fragmentation(nodes, metric) {
 
 window.k8sResources = {
   isBytes, isDevice, resourceMeta, metricValue, nodeCap, nodeUsed, detectResources,
-  fmtMem, fmtValue, unitOf, fragmentation,
+  fmtMem, fmtValue, unitOf, unitDiv, fragmentation, podUsage, USAGE_BANDS,
 };

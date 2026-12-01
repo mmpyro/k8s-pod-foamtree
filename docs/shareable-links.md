@@ -13,7 +13,7 @@ opens demo-shop in 3D, grouped by zone, colored by QoS, with the checkout namesp
 | Parameter | Values | Default |
 | --- | --- | --- |
 | `ctx` | Context name as listed in your kubeconfig (the name, not its position) | the active context |
-| `view` | `2d`, `3d` | `2d` |
+| `view` | `2d`, `3d`, `delta`, `scatter` ([requests vs usage](usage.md)) | `2d` |
 | `metric` | `cpu`, `mem`, or an [extended resource](extended-resources.md) such as `nvidia.com/gpu` | `cpu` |
 | `colorBy` | `node`, `qos` | `node` |
 | `groupBy` | `none`, `zone`, `region`, `nodePool`, `instanceType`, `capacityType` | `none` |

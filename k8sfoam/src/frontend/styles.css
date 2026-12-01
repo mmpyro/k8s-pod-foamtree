@@ -23,6 +23,7 @@
   --font-sans: "Space Grotesk", "Manrope", -apple-system, sans-serif;
   --font-body: "Manrope", -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+  --font-ui: "Inter", system-ui, sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -278,7 +279,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 
 /* overflow: last line of defence — the title block clips rather than paints
    under the stat cards if the breakpoints below ever run short. */
-.header-title { flex: 1; min-width: 0; overflow: hidden; }
+.header-title { flex: 1; min-width: 0; overflow: hidden; container: title / inline-size; }
 .title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .title-main {
   font-family: var(--font-sans);
@@ -552,6 +553,39 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   max-width: 100%;
 }
+
+/* Requests vs usage strip above Delta and Scatter. */
+.usage-strip {
+  display: grid; gap: 10px;
+  padding: 12px 16px;
+  margin: 12px 14px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--panel);
+}
+.usage-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.usage-title { font-family: var(--font-sans); font-size: 17px; font-weight: 600; }
+.usage-title em { font-style: normal; color: #A8C0FF; }
+.usage-sub { font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.usage-sub b { color: var(--text); font-weight: 600; }
+.usage-bar { display: flex; gap: 2px; height: 12px; }
+.usage-bar > i { border-radius: 3px; min-width: 0; }
+.usage-bar .is-used { background: #A8C0FF; min-width: 4px; }
+.usage-bar .is-idle { background: repeating-linear-gradient(135deg, rgba(168,192,255,.28) 0 3px, transparent 3px 7px), #2A3566; box-shadow: inset 0 0 0 1px #3E4B8C; }
+.usage-bar .is-free { border: 1px dashed #3E4A72; }
+.usage-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.usage-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.usage-chip {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 30px; padding: 0 10px;
+  border: 1px solid var(--line-2); border-radius: 8px;
+  font-size: 12px; color: var(--text-dim);
+}
+.usage-chip[aria-pressed="true"] { background: #1E2750; border-color: #4A58A8; color: var(--text); }
+.usage-chip > i { width: 18px; height: 12px; border-radius: 2px; border: 1px solid; position: relative; overflow: hidden; }
+.usage-chip > i::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: var(--lvl); background: currentColor; opacity: .7; }
+.usage-chip em { font-style: normal; font-family: var(--font-mono); font-size: 11px; color: var(--text-soft); }
+.usage-chip .no-usage-swatch { border-style: dotted; border-color: #4A5680; }
 
 /* Query dim/highlight. The empty free-space block is never a pod, so it is
    deliberately left out of both states. */
@@ -835,14 +869,29 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
    chip give way before it, and .title-chip never gets a min-width: with
    .title-row{overflow:hidden} that silently paints the title at zero width. */
 /* Sized from the header itself, not the viewport, since the sidebar collapses.
-   Fixed parts (padding, menu, tools, gaps) take ~614px and the title needs
-   ~240px, so four 150px cards fit from 1490px and three from 1330px. An
-   extended-resource card makes four; the pod count gives way first. */
-@container header (max-width: 1490px) {
+   Fixed parts (padding 44, menu 34, tools 636, gaps 60) take ~774px and the
+   title needs ~240px, so four 150px cards (630 with gaps) fit from 1644px and
+   three (470) from 1484px. An extended-resource card makes four; the pod count
+   gives way first. Re-measure when the header tools change. */
+@container header (max-width: 1644px) {
   .header-stats.has-ext .stat-pods { display: none; }
 }
-@container header (max-width: 1330px) {
+@container header (max-width: 1484px) {
   .header-stats { display: none; }
+}
+/* A pinned workload's chip needs ~75px for +N and ×; with the title's 90px and
+   the other chips' borders that overflows below ~300px, so they leave first. */
+@container title (max-width: 300px) {
+  .title-row:has(.wl-chip) > .title-chip:not(.wl-chip) { display: none; }
+}
+/* Chips leave whole instead of being clipped: the others once the title plus
+   their borders (~210px) no longer fit, the workload's once the title plus its
+   buttons (~175px) do not. .title-row > outranks .wl-chip's own display. */
+@container title (max-width: 220px) {
+  .title-row > .title-chip:not(.wl-chip) { display: none; }
+}
+@container title (max-width: 175px) {
+  .title-row > .wl-chip { display: none; }
 }
 @media (max-width: 1000px) {
   .title-chip { display: none; }
@@ -1202,8 +1251,14 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 }
 
 /* Header readout for the pinned workload. */
+/* A grid whose name and counts columns can shrink to 0, so min-content is +N
+   and × alone: the chip gives way by ellipsizing its text, never by clipping
+   its buttons. The name (1fr) only gets what the counts leave over. */
 .wl-chip {
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  min-width: min-content;
   align-items: center;
   gap: 7px;
   max-width: 340px;
@@ -1219,6 +1274,8 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 .wl-chip-meta {
   color: var(--text-dim);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .wl-chip-clear {
   color: var(--text-soft);
@@ -1237,6 +1294,11 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   border-radius: var(--r-pill);
 }
 .wl-chip-sim:hover { color: var(--text); background: var(--accent); }
+/* The other title chips (context, live, pending) give way before the pinned
+   workload's. Not a factor below 1 on .wl-chip: flexbox then removes only that
+   fraction of the overflow once the others hit their minimum. */
+.title-row > .title-chip { flex-shrink: 8; }
+.title-row > .wl-chip { flex-shrink: 1; }
 
 /* Same deal as .title-chip above — give way before the title does. */
 @media (max-width: 1000px) {
@@ -1552,3 +1614,114 @@ button.advisor-chip:hover { color: var(--text); border-color: var(--accent); }
   text-transform: uppercase;
   color: var(--text-soft);
 }
+
+/* ─────────── Delta and Scatter tabs (requests vs usage) ─────────── */
+
+.grid-wrap.usage-view-wrap { overflow: auto; }
+.usage-view { display: grid; gap: 12px; align-content: start; max-width: 1280px; }
+.usage-empty { font-size: 13px; color: var(--text-dim); }
+.usage-view button:focus-visible, .usage-view select:focus-visible, .delta-row:focus-visible,
+.usage-chip:focus-visible, .scatter-dot:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+
+.delta-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.delta-scope, .delta-sorts { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim); }
+.delta-scope select {
+  min-height: 30px; padding: 0 8px; max-width: 280px;
+  background: var(--bg-3); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; font: inherit;
+}
+.delta-sort { min-height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--text-dim); }
+.delta-sort:hover { color: var(--text); }
+.delta-sort.is-on { background: var(--panel-2); color: var(--text); }
+
+.delta-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.delta-card { padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.delta-card-label { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .08em; }
+.delta-card-value { margin-top: 4px; font-family: var(--font-mono); font-size: 22px; font-weight: 600; }
+.delta-card-value small { font-size: 12px; font-weight: 500; color: var(--text-dim); }
+.delta-card-sub { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); }
+
+.delta-table { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); overflow: hidden; }
+.delta-row {
+  display: grid; grid-template-columns: minmax(160px, 1.1fr) minmax(220px, 2fr) 180px 76px;
+  align-items: center; gap: 12px; min-height: 36px; padding: 2px 12px;
+  border-top: 1px solid var(--line); font-size: 12px; cursor: pointer;
+}
+.delta-row:hover { background: var(--panel-2); }
+.delta-row.is-peer { background: #1a2140; }
+.delta-row.is-picked { box-shadow: inset 3px 0 0 var(--accent); background: #1E2750; }
+.delta-head { border-top: none; min-height: 44px; cursor: default; color: var(--text-dim); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.delta-head:hover { background: none; }
+.delta-head .delta-sort { text-transform: inherit; letter-spacing: inherit; font-size: 11px; padding: 0 4px; }
+.delta-axis { position: relative; align-self: stretch; text-transform: none; letter-spacing: 0; }
+.delta-axis-title { position: absolute; top: 4px; padding: 0 6px; font-size: 11px; white-space: nowrap; color: var(--band-low-text); }
+.delta-axis-title.is-over { color: var(--band-over); }
+.delta-tick { position: absolute; bottom: 3px; transform: translateX(-50%); font: 400 12px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: #aab2c8; }
+.delta-pod { display: grid; min-width: 0; }
+.delta-pod-name, .delta-pod-ns { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delta-pod-name { font: 500 13px/1.3 var(--font-ui); color: #e8ebf5; }
+.delta-pod-ns { font: 400 12px/1.3 var(--font-ui); color: #aab2c8; }
+.delta-pod-ns .node { font-family: var(--font-mono); font-size: 11.5px; }
+.delta-bar { position: relative; height: 22px; }
+.delta-line { position: absolute; top: -4px; bottom: -4px; width: 1px; background: var(--text-dim); }
+.delta-idle, .delta-over { position: absolute; top: 5px; height: 12px; }
+/* Idle: a flat dashed region, never hatched. Over: solid. */
+.delta-idle { border: 1px dashed var(--band-low); background: color-mix(in srgb, var(--band-low) 22%, transparent); border-right: none; }
+.delta-over { background: var(--band-over); }
+.delta-num { position: absolute; top: 3px; font: 500 13px/16px var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta-num.is-idle { color: var(--band-low-text); }
+.delta-num.is-over { color: var(--band-over); }
+.delta-num.is-in { color: var(--text); text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+.delta-na { position: absolute; top: 3px; padding-left: 6px; font-size: 11px; color: var(--text-dim); }
+.delta-bullet { display: grid; grid-template-columns: 56px auto; align-items: center; gap: 8px; }
+.delta-track { position: relative; display: block; height: 8px; border: 1px dashed var(--text-dim); border-radius: 2px; overflow: hidden; }
+.delta-track b { position: absolute; left: 0; top: 0; bottom: 0; background: var(--band-ok); min-width: 2px; }
+.delta-track.is-noreq { border: none; background: var(--band-over); }
+.delta-nums { font: 500 13px/1 var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.delta-ratio { display: grid; text-align: right; font: 500 13px/1.3 var(--font-ui); font-variant-numeric: tabular-nums; }
+.delta-ratio small { font: 400 12px/1.3 var(--font-ui); color: #aab2c8; }
+.delta-more { justify-self: center; }
+
+/* start: an auto column would otherwise stretch, leaving a gap between the plot and the panel. */
+.scatter-view { grid-template-columns: minmax(0, auto) minmax(240px, 300px); align-items: start; justify-content: start; max-width: none; }
+@media (max-width: 1100px) { .scatter-view { grid-template-columns: minmax(0, 1fr); } }
+.scatter-plot { width: fit-content; max-width: 100%; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+/* ScatterView sizes the svg to the space; no CSS scaling, so text and dots keep their size. */
+.scatter-plot svg { display: block; }
+.scatter-frame { fill: none; stroke: var(--line-2); }
+.scatter-grid line { stroke: var(--line-2); stroke-width: 1; }
+.scatter-ratio { stroke: var(--text-dim); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
+.scatter-diag { stroke-width: 1.6; }
+.scatter-ratio-label, .scatter-tick text { font-family: var(--font-mono); font-size: 11px; fill: var(--text-dim); }
+.scatter-corner { font-size: 12px; font-weight: 600; }
+.scatter-zero { fill: rgba(255,255,255,.02); }
+.scatter-zero-edge { stroke: var(--line-2); stroke-dasharray: 3 3; }
+.scatter-axis { font-size: 12px; fill: var(--text-dim); }
+.scatter-dot { stroke: #07080c; stroke-width: 1; opacity: .85; cursor: pointer; }
+/* No sample: a hollow ring. Set here, not as an attribute: .scatter-dot's stroke would override it. */
+.scatter-dot.is-none { stroke: var(--band-none); stroke-width: 2; }
+.scatter-dot:hover, .scatter-dot:focus-visible { opacity: 1; stroke: var(--text); stroke-width: 2; }
+.scatter-dot.is-peer { opacity: 1; stroke: var(--text); }
+.scatter-dot.is-picked { opacity: 1; stroke: var(--text); stroke-width: 3; }
+
+.scatter-panel { display: grid; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.scatter-panel h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
+.scatter-hint { margin: 0; font-size: 12px; color: var(--text-dim); }
+.scatter-band {
+  display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 8px; width: 100%;
+  min-height: 30px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; text-align: left; font-size: 12px;
+}
+.scatter-band:hover { background: var(--panel-2); }
+.scatter-band[aria-pressed="true"] { background: #1E2750; border-color: #4A58A8; }
+.scatter-band i { width: 12px; height: 12px; border-radius: 50%; border: 2px solid; }
+.scatter-band small { color: var(--text-dim); font-size: 11px; }
+.scatter-band em { font-style: normal; font-family: var(--font-mono); color: var(--text); }
+.scatter-sel { display: grid; gap: 6px; font-size: 12px; }
+.scatter-sel-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scatter-sel-sub { font-size: 11px; color: var(--text-dim); }
+.scatter-sel dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+.scatter-sel dt { color: var(--text-dim); }
+.scatter-sel dd { margin: 0; text-align: right; font-family: var(--font-mono); }
+.scatter-sel p { margin: 0; color: var(--text-dim); }
+.scatter-sel-bar { height: 10px; }

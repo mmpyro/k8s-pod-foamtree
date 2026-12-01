@@ -21,6 +21,7 @@ nav:
   - Features:
       - 2D map: map-2d.md
       - 3D cubes: cubes-3d.md
+      - Requests vs usage: usage.md
       - Controls: controls.md
       - Node health: node-health.md
       - Topology: topology.md
