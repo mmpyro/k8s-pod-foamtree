@@ -2,6 +2,7 @@
 // they are imported in the order index.html used to load them.
 import "./globals.js";
 import "./api.jsx";
+import "./usage.js";
 import "./resources.jsx";
 import "./snapshot.js";
 import "./snapdiff.js";
@@ -17,6 +18,8 @@ import "./tweaks-panel.jsx";
 import "./treemap.jsx";
 import "./export.jsx";
 import "./scene3d.jsx";
+import "./delta.jsx";
+import "./scatter.jsx";
 import "./urlstate.jsx";
 import "./advisor.jsx";
 import "./app.jsx";

@@ -399,6 +399,14 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             except Exception as ex:
                 return str(ex), 500
 
+        @app.route('/usage', methods=['GET'])
+        def get_usage():
+            """Live usage from metrics-server; `available` is false (and Delta / Scatter say why) when it cannot be read."""
+            try:
+                return jsonify(cluster(request.args.get('context')).get_usage())
+            except Exception as ex:
+                return str(ex), 500
+
         # path: extended resource names carry a vendor prefix (nvidia.com/gpu).
         @app.route('/resources/<path:resource_type>', methods=['GET'])
         def get_k8s_resources(resource_type: str):

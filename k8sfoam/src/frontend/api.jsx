@@ -46,6 +46,8 @@ const serverApi = {
   isStatic: false,
   contexts: () => apiFetch("/contexts").then(readJson),
   resources: ctx => apiFetch(`/resources${contextParam(ctx)}`).then(readJson),
+  // Live usage from metrics-server: { available, reason, nodes, pods }.
+  usage: ctx => apiFetch(`/usage${contextParam(ctx)}`).then(readJson),
   fit: (ctx, spec) => postJson(`/simulate/fit${contextParam(ctx)}`, spec),
   drain: (ctx, nodeName, extraNodes = []) => {
     const url = `/simulate/drain/${encodeURIComponent(nodeName)}${contextParam(ctx)}`;
@@ -141,6 +143,7 @@ function staticApi(base) {
     noExtraNodes: EXTRA_NODES,
     contexts: () => contexts().then(all => all.map(({ context, active }) => ({ context, active }))),
     resources: ctx => file(ctx, "resources.json"),
+    usage: ctx => file(ctx, "usage.json"),
     fit: (ctx, spec, presetId) => withoutExtra(spec.extraNodes, () => (presetId
       ? file(ctx, `fit/${encodeURIComponent(presetId)}.json`)
       : Promise.reject(new Error(CUSTOM_FIT)))),

@@ -11,7 +11,11 @@ const { GROUP_MODES, groupMode, groupNodes } = window.k8sTopology;
 const { nodeCost, fmtUsd } = window.k8sCost;
 const {
   isBytes, isDevice, resourceMeta, nodeCap, nodeUsed, detectResources, fmtMem, fmtValue, unitOf, fragmentation,
+  metricValue, podUsage, USAGE_BANDS,
 } = window.k8sResources;
+const { usageRows, usageTotals } = window.k8sUsage;
+const { DeltaView } = window.k8sDelta;
+const { ScatterView } = window.k8sScatter;
 const {
   FitModal, DrainButton, DrainReport, ConsolidationModal, ReplicasModal, PendingModal, drainSimulation,
   scalableWorkload,
@@ -55,9 +59,18 @@ const isBase = metric => metric === "cpu" || metric === "mem";
 const VIEWS = [
   { id: "2d", label: "2D Map", icon: "rect" },
   { id: "3d", label: "3D Cubes", icon: "cube" },
+  // `short`: the header pill label; DELTA and SCATTER would squeeze the title.
+  { id: "delta", label: "Delta", icon: "delta", short: "Δ" },
+  { id: "scatter", label: "Scatter", icon: "scatter", short: "XY" },
 ];
+// Views that compare requests with live usage.
+const USAGE_VIEWS = ["delta", "scatter"];
 
 const MEM_UNITS = ["MiB", "GiB", "TiB"];
+// metrics-server scrapes every 15 s by default; polling faster shows nothing new.
+const USAGE_POLL_MS = 30000;
+// Sample fill height of each band's chip swatch, in USAGE_BANDS order.
+const BAND_SWATCH = ["15%", "55%", "90%", "100%"];
 
 // What the view shows with nothing in the URL; also what writeHash leaves out.
 const URL_DEFAULTS = {
@@ -115,6 +128,12 @@ function toGhostNodes(sim, offset) {
   return ((sim && sim.hypothetical) || []).map((n, i) => ({
     ...toNode(n, offset + i), id: `hyp-${n.name}`, hypothetical: true,
   }));
+}
+
+// GET /usage as the views' lookup: memory converted from kB to MiB like the requests.
+function toUsage(payload) {
+  const conv = m => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, { cpu: v.cpu, mem: kbToMib(v.memory) }]));
+  return { available: !!payload.available, reason: payload.reason || null, nodes: conv(payload.nodes), pods: conv(payload.pods) };
 }
 
 function toNode(n, idx) {
@@ -207,6 +226,15 @@ function App() {
   // "none" keeps the flat map; any other mode boxes nodes by that topology label.
   const [groupBy, setGroupBy] = useState(initial.groupBy);
   const [memUnit, setMemUnit] = useState(initial.memUnit);
+  // Last /usage answer for `ctx` (toUsage), or { available: false, reason } when it failed.
+  const [usage, setUsage] = useState(null);
+  // A USAGE_BANDS key: Delta and Scatter show only the pods in that band.
+  const [usageFilter, setUsageFilter] = useState(null);
+  // "ns/name" of the pod last clicked in Delta or Scatter; the workload pin is the shared selection.
+  const [pickedPod, setPickedPod] = useState(null);
+  // Delta list sort and node scope, kept here so a tab switch does not reset them.
+  const [deltaSort, setDeltaSort] = useState({ key: "idle", desc: true });
+  const [deltaScope, setDeltaScope] = useState("");
   const [refreshInterval, setRefreshInterval] = useState(60);
   // Live: refetch when the server's watch cache reports a change (/events).
   // Polling every refreshInterval stays on whenever the stream is not live.
@@ -471,6 +499,14 @@ function App() {
   }, [nodes, selectedWorkload, match]);
 
   const toggleWorkload = (wl) => setSelectedWorkload(prev => (prev === wl ? null : wl));
+  // Delta / Scatter click: pins the pod's workload like the map does, and remembers the pod itself.
+  const selectPod = (pod) => {
+    const id = `${pod.namespace}/${pod.name}`;
+    const wl = workloadKey(pod);
+    if (selectedWorkload === wl && pickedPod === id) { setSelectedWorkload(null); return; }
+    setSelectedWorkload(wl);
+    setPickedPod(id);
+  };
 
   // Replica spread of the pinned workload. Counted over every node, ignoring
   // the query — the point of the readout is the cluster-wide picture.
@@ -620,6 +656,39 @@ function App() {
     }, refreshInterval * 1000);
     return () => clearInterval(id);
   }, [refreshInterval, contexts.length, liveStatus, !!snapshot]);
+
+  const usageView = USAGE_VIEWS.includes(view);
+  // Live usage: read once per context so the tabs know whether metrics-server
+  // answers, then every USAGE_POLL_MS while Delta or Scatter is shown. Not on every data reload:
+  // a busy cluster reloads up to once a second, metrics-server refreshes every ~15 s.
+  useEffect(() => {
+    if (!ctxName || snapshot) return;
+    let stale = false;
+    const fetchUsage = () => api.usage(ctxName)
+      .then(u => { if (!stale) setUsage({ ...toUsage(u), ctx: ctxName }); })
+      .catch(err => { if (!stale) setUsage({ available: false, reason: err.message || String(err), ctx: ctxName }); });
+    fetchUsage();
+    const id = usageView && !api.isStatic ? setInterval(fetchUsage, USAGE_POLL_MS) : null;
+    return () => { stale = true; if (id) clearInterval(id); };
+  }, [ctxName, usageView, !!snapshot]);
+  // Why Delta and Scatter have nothing to compare, or null when they can. Snapshots carry no usage.
+  const usageBlocked = snapshot || diff ? "Live only: snapshots carry no usage"
+    : !usage || usage.ctx !== ctxName ? "Checking metrics-server…"
+    : usage.available ? null : `Usage needs metrics-server: ${usage.reason}`;
+  // What Delta and Scatter compare: the lookup on those tabs, null otherwise.
+  const shownUsage = usageView && !usageBlocked ? usage : null;
+  // The usage strip and its band filter: Delta and Scatter, cpu/mem only (what metrics-server reports).
+  const usageStrip = !!shownUsage && isBase(metric);
+  // One row per pod for the strip, Delta and Scatter, so their totals and band counts agree.
+  const allUsageRows = useMemo(
+    () => (usageStrip ? usageRows(nodes, p => metricValue(p, metric), p => podUsage(shownUsage, p, metric)) : []),
+    [usageStrip, nodes, shownUsage, metric]
+  );
+  // Delta and Scatter draw only the query's pods (the map dims the rest instead).
+  const queryRows = useMemo(
+    () => (match.active ? allUsageRows.filter(r => match.pods.has(r.pod)) : allUsageRows),
+    [allUsageRows, match]
+  );
 
   // React fires no mouseleave when the hovered pod unmounts — a refresh
   // dropping the pod or a view switch both do that — so a stale preview would
@@ -958,8 +1027,22 @@ function App() {
           </div>
         )}
 
-        <div className="grid-wrap" ref={gridWrapRef}>
-          {view === "3d" ? (
+        {usageStrip && (
+          <UsageStrip nodes={nodes} rows={queryRows} metric={metric} memUnit={memUnit}
+            filter={usageFilter} setFilter={setUsageFilter} />
+        )}
+
+        <div className={`grid-wrap ${usageView ? "usage-view-wrap" : ""}`} ref={gridWrapRef}>
+          {usageView ? (
+            React.createElement(view === "delta" ? DeltaView : ScatterView, {
+              rows: queryRows, filter: usageFilter, setFilter: setUsageFilter, metric, memUnit,
+              // Why there is nothing to compare, or null.
+              blocked: !isBase(metric) ? "metrics-server reports CPU and memory only. Pick CPU or Memory as the resource."
+                : usageBlocked,
+              queryActive: match.active, nodes, selectedWorkload, pickedPod, onSelect: selectPod,
+              sort: deltaSort, setSort: setDeltaSort, scope: deltaScope, setScope: setDeltaScope,
+            })
+          ) : view === "3d" ? (
             <Scene3D
               nodes={viewNodes}
               match={match}
@@ -983,6 +1066,7 @@ function App() {
               nodes={viewNodes}
               match={match}
               metric={metric}
+              memUnit={memUnit}
               hueOf={hueOf}
               colorBy={colorBy}
               groupBy={groupBy}
@@ -1612,7 +1696,7 @@ function Header({
           )}
         </div>
         <div className="title-sub">
-          {totals.nodes} nodes · {totals.pods} pods · {is3d ? "isometric cube topology" : "live foam-tree topology"}
+          {totals.nodes} nodes · {totals.pods} pods · {is3d ? "isometric cube topology" : view === "delta" ? "reserved vs used, ranked" : view === "scatter" ? "request × usage, log-log" : "live foam-tree topology"}
           {hidden > 0 && ` · ${hidden} node${hidden === 1 ? "" : "s"} without ${extMeta.label} hidden`}
           {/* Fragmentation: free devices only help a pod if enough sit on one node. */}
           {frag && (frag.largestNode
@@ -1639,8 +1723,8 @@ function Header({
             <button key={v.id}
               className={view === v.id ? `view-on ${v.id === "3d" ? "view-3d" : ""}` : ""}
               onClick={() => setView(v.id)}
-              title={v.label}>
-              {v.id.toUpperCase()}
+              title={v.label} aria-label={v.label}>
+              {v.short || v.id.toUpperCase()}
             </button>
           ))}
         </div>
@@ -1831,6 +1915,62 @@ function Stat({ label, value, unit, pct, className = "" }) {
         <div className="stat-bar-fill" style={{ width: `${Math.min(100, (pct || 0) * 100)}%`, background: color }} />
       </div>
     </div>
+  );
+}
+
+/* ─────────── Requests vs usage strip ─────────── */
+
+// Where the metric's capacity goes (in use / reserved but idle / free) and the
+// pods per usage ÷ request band. A band chip narrows Delta and Scatter to that band.
+function UsageStrip({ nodes, rows, metric, memUnit, filter, setFilter }) {
+  const s = useMemo(() => {
+    const t = usageTotals(rows);
+    t.cap = nodes.reduce((sum, n) => sum + nodeCap(n, metric), 0);
+    return t;
+  }, [nodes, rows, metric]);
+  // Idle per pod, as the Delta card sums it; free is what neither usage nor idle requests take.
+  const idle = s.idle;
+  const free = Math.max(0, s.cap - s.used - s.idle);
+  const f = v => fmtValue(v, metric, memUnit);
+  const unit = unitOf(metric, memUnit);
+  const word = metric === "cpu" ? "CPU" : "memory";
+  const share = v => (s.cap > 0 ? ` · ${pct(v / s.cap)}` : "");
+  return (
+    <section className="usage-strip" aria-label="Requests vs usage">
+      <div className="usage-head">
+        <div className="usage-title">
+          <em>{s.req > 0 ? pct(s.used / s.req) : "–"}</em> of requested {word} is in use
+        </div>
+        <div className="usage-sub">
+          Pods reserve <b>{f(s.req)}</b> and use <b>{f(s.used)}</b> {unit} of <b>{f(s.cap)}</b> allocatable
+        </div>
+      </div>
+      <div className="usage-bar" role="img"
+        aria-label={`${f(s.used)} ${unit} in use, ${f(idle)} reserved but idle, ${f(free)} free`}>
+        <i className="is-used" style={{ flex: `${s.used} 0 0` }} title={`In use: ${f(s.used)} ${unit}${share(s.used)}`} />
+        <i className="is-idle" style={{ flex: `${idle} 0 0` }}
+          title={`Reserved but idle: ${f(idle)} ${unit}${share(idle)}. Requested, not used; reclaimable.`} />
+        <i className="is-free" style={{ flex: `${free} 0 0` }} title={`Free: ${f(free)} ${unit}${share(free)}. Neither in use nor reserved.`} />
+      </div>
+      <div className="usage-row">
+        <div className="usage-chips">
+          <button className="usage-chip" aria-pressed={!filter} onClick={() => setFilter(null)}>All <em>{s.pods}</em></button>
+          {USAGE_BANDS.map((b, i) => (
+            <button key={b.key} className="usage-chip" aria-pressed={filter === b.key}
+              title={`Usage ${b.range} of the request. Click to show only these pods.`}
+              onClick={() => setFilter(filter === b.key ? null : b.key)}>
+              <i style={{ color: b.color, "--lvl": BAND_SWATCH[i] }} />{b.label} {b.range} <em>{s.bands[b.key] || 0}</em>
+            </button>
+          ))}
+          {s.none > 0 && (
+            <button className="usage-chip" aria-pressed={filter === "none"} onClick={() => setFilter(filter === "none" ? null : "none")}
+              title="metrics-server has no sample for these pods yet; not counted as zero">
+              <i className="no-usage-swatch" />no usage <em>{s.none}</em>
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -2068,6 +2208,20 @@ function FocusOverlay({ node, nodes, onClose, metric, memUnit, ctx, onSimulation
 // View glyphs, sized to sit alongside MetricIcon in the segmented controls:
 // a quartered rect for the treemap, an isometric cube for the 3D scene.
 function ViewIcon({ kind }) {
+  if (kind === "delta") return (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+      {/* bars left and right of a center line */}
+      <path d="M8 1.5 V14.5" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M2.5 4 H8 M5 8 H8 M8 12 H12.5" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
+  if (kind === "scatter") return (
+    <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+      <path d="M1.5 1.5 V14.5 H14.5 M3 13 L14 2" stroke="currentColor" strokeWidth="1.1" />
+      <circle cx="5" cy="6" r="1.4" fill="currentColor" /><circle cx="10" cy="10" r="1.4" fill="currentColor" />
+      <circle cx="11" cy="4.5" r="1.4" fill="currentColor" />
+    </svg>
+  );
   if (kind === "rect") return (
     <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
       <rect x="1.5" y="1.5" width="13" height="13" rx="1" stroke="currentColor" strokeWidth="1.3" />

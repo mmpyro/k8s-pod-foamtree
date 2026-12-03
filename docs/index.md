@@ -20,7 +20,8 @@ hide:
 k8sfoams is a local, read-only dashboard for Kubernetes. It draws every node as a box and every pod as a foam
 sized by its **resource requests**: what the scheduler reserves, not live usage. That makes it a tool for spotting
 over-requesting pods and idle headroom, not a performance monitor. It runs on your laptop and reads `~/.kube/config`
-(or `$KUBECONFIG`) with the standard Kubernetes client. It needs no in-cluster deployment and no metrics-server.
+(or `$KUBECONFIG`) with the standard Kubernetes client. It needs no in-cluster deployment. With metrics-server installed it can also
+compare requests with [live usage](usage.md).
 
 The dashboard below is the real thing. It runs on a synthetic cluster in your browser. Click a node to see its pods and
 simulate a drain. Hover a pod, type `audit:spof-zone` into the query bar, or switch to the 3D view.
@@ -40,6 +41,11 @@ simulate a drain. Hover a pod, type `audit:spof-zone` into the query bar, or swi
 -   :material-view-dashboard-outline: **[2D map](map-2d.md) and [3D cubes](cubes-3d.md)**
 
     A squarified treemap of nodes and pods, or an isometric cube per pod with CPU as footprint and memory as height.
+
+-   :material-chart-scatter-plot: **[Requests vs usage](usage.md)**
+
+    With metrics-server, *Delta* ranks pods by idle reservation and overrun, and *Scatter* plots request × usage on
+    log-log axes, so waste and hot pods stand out.
 
 -   :material-heart-pulse: **[Node health](node-health.md)**
 

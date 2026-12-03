@@ -22,6 +22,10 @@ embedded demos on this site export too.
 | **Open snapshot…** | ✓ | ✓ | Opens a JSON report as a [snapshot](#snapshots). |
 | **Compare with snapshot…** | ✓ | ✓ | Shows the changes between a JSON report and the current view. See [comparing snapshots](#comparing-snapshots). |
 
+The [Delta and Scatter](usage.md) tabs have no image of their own: PNG and SVG from them draw the 2D map, under a
+`2d` file name. Reports and links work as in the other views. No export carries live usage; reports and images show
+requests only.
+
 Images keep the current metric, colours, grouping, tweaks, query dimming and pinned workload. Each image has a title
 band with the context, totals and refresh time. Reports always list every pod. When a query is active, `matched` shows
 which pods it selected. The file name is `k8sfoams-<context>-<2d|3d|report>-YYYYMMDD-HHmm.<ext>`. The export does not

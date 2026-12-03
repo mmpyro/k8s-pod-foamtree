@@ -6,7 +6,7 @@
 
 **k8sfoams** is a local, read-only dashboard. It answers one question: *where is my cluster's requested CPU and memory actually going, and how much room is left on each node?*
 
-It shows **resource requests** (what the scheduler reserves), not live usage. Use it to find pods that request too much and idle headroom. It is not a performance monitor. It runs on your laptop and reads *~/.kube/config* (or `$KUBECONFIG`) with the standard Kubernetes client. It needs no in-cluster deployment and no metrics-server.
+It shows **resource requests** (what the scheduler reserves), not live usage. Use it to find pods that request too much and idle headroom. It is not a performance monitor. It runs on your laptop and reads *~/.kube/config* (or `$KUBECONFIG`) with the standard Kubernetes client. It needs no in-cluster deployment. When the cluster runs metrics-server, the *Delta* and *Scatter* tabs compare requests with live usage.
 
 **[Documentation](https://mmpyro.github.io/k8s-pod-foamtree/)** · **[Live demo](https://mmpyro.github.io/k8s-pod-foamtree/demo/)**: the real dashboard on synthetic clusters, in your browser.
 
@@ -17,6 +17,7 @@ It shows **resource requests** (what the scheduler reserves), not live usage. Us
 ## Features
 
 - **[2D map](https://mmpyro.github.io/k8s-pod-foamtree/map-2d/)** and **[3D cubes](https://mmpyro.github.io/k8s-pod-foamtree/cubes-3d/)** of every node and pod, sized by requests.
+- **[Requests vs usage](https://mmpyro.github.io/k8s-pod-foamtree/usage/)** (needs metrics-server): two tabs. **Delta** ranks pods by idle reservation and overrun. **Scatter** plots request × usage on log-log axes, so waste and hot pods stand out by position.
 - **[Node health](https://mmpyro.github.io/k8s-pod-foamtree/node-health/)**: the map hatches free capacity on cordoned, NotReady, pressured or tainted nodes, because that capacity is not really free.
 - **[Topology](https://mmpyro.github.io/k8s-pod-foamtree/topology/)**: group nodes by zone, region, node pool, instance type or spot / on-demand.
 - **[Audit & hygiene](https://mmpyro.github.io/k8s-pod-foamtree/audit/)**: missing requests or limits, monoliths, naked pods, single replicas, replicas sharing one node, zone or spot pool.
