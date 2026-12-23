@@ -67,6 +67,35 @@ replicas, so no node that runs one of them can be drained.
 [Try it on demo-shop](demo/index.html#q=search-indexer){ .k8s-try target=_blank } (click the highlighted node, then
 *Simulate drain*).
 
+## What if we lose a zone or node pool?
+
+Set **Group by** in the sidebar, then click the bolt (**Simulate loss**) on a row of the [Topology](topology.md) panel.
+It works for a zone, region, node pool, instance type or capacity type. The group of nodes without the label has no
+button.
+
+All nodes of the group vanish at once. The simulator places their pods on the remaining nodes, biggest first, each on
+the passing node with the most headroom left. Pods of one lost node never use the free room of another lost node. If the
+group holds every node, every pod stays `Pending`.
+
+The report lists:
+
+- **Would stay Pending:** the pods that fit on no remaining node, with the scheduler-style tally.
+- **Lost for good:** naked pods. No controller recreates them, so the simulator does not place them.
+- **Rescheduled:** the pods that move, with the node they were on and the node they go to.
+- **Goes down with its node:** DaemonSet and static pods. They are not placed elsewhere.
+
+!!! warning "An outage ignores PodDisruptionBudgets"
+    A budget only limits voluntary evictions, such as a drain. A lost zone does not ask it. So the simulator does not
+    read the budgets here, and a budget never keeps a pod in place.
+
+Pods that were already `Pending` are not part of the result. The moved pods are placed first, as if the waiting pods
+were not there. In a real outage the two groups compete for the same room.
+
+Every labelled group of every demo cluster has its answer precomputed. On demo-shop, `payments` is pinned to
+eu-west-1a with a `nodeSelector`, so its pods stay `Pending` when that zone is lost.
+
+[Try it on demo-shop](demo/index.html#groupBy=zone){ .k8s-try target=_blank } (click the bolt on the `eu-west-1a` row).
+
 ## Which nodes could be removed?
 
 Click the two-node button in the header, next to the dashed **+**. It answers the question that cluster-autoscaler
@@ -217,7 +246,7 @@ While a result is on screen, both views outline the nodes:
 
 - green: the node fits, or receives pods or copies
 - red: the node cannot
-- grey: the drained (or planned-for-removal) node
+- grey: the drained, lost or planned-for-removal node
 
 A strip above the map summarises the result. `Esc` or the strip's `×` clears it.
 
@@ -244,7 +273,7 @@ or NotReady node.
 
 Node affinity is the pod's `requiredDuringSchedulingIgnoredDuringExecution` `nodeSelectorTerms`. The terms are ORed,
 and the expressions inside a term are ANDed. The operators are `In`, `NotIn`, `Exists`, `DoesNotExist`, `Gt` and `Lt`,
-plus `matchFields` on `metadata.name`. Drains, the consolidation finder and replica copies all honour it. Preferred
+plus `matchFields` on `metadata.name`. Drains, outages, the consolidation finder and replica copies all honour it. Preferred
 terms only score nodes, so the simulators ignore them.
 
 Pod affinity and anti-affinity are the required `podAffinity` / `podAntiAffinity` terms. A term selects pods by
@@ -274,7 +303,7 @@ in the emptiest topology.kubernetes.io/zone)`. As in kube-scheduler:
 - `matchLabelKeys` adds the pod's own values of those labels to the selector, so a Deployment's pods from an older
   ReplicaSet do not count.
 
-Drains and replica copies see the pods they have already placed. So a workload with hostname anti-affinity grows by
+Drains, outages and replica copies see the pods they have already placed. So a workload with hostname anti-affinity grows by
 at most one copy per node. A zone-spread workload's copies fill the zones evenly. Two evicted replicas never land on
 the same node.
 
