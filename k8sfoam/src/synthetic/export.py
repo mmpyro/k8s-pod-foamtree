@@ -20,10 +20,12 @@ from typing import Any, List
 from k8sfoam.src.app import parse_pod_spec
 from k8sfoam.src.pricing import PriceBook
 from k8sfoam.src.common.node_topology import node_topology
+from k8sfoam.src.common.rightsizing import simulate_rightsizing
 from k8sfoam.src.common.scheduler import (DRAIN_SKIPPED_OWNERS, MAX_REPLICAS, simulate_consolidation, simulate_drain,
                                           simulate_fit, simulate_outage, simulate_pending, simulate_replicas)
 from k8sfoam.src.synthetic.client import SyntheticRegistry
 from k8sfoam.src.synthetic.scenarios import DEFAULT_SEED
+from k8sfoam.src.usage_peaks import UsageSampler
 from k8sfoam.src.utils.mappers import FoamTreeMapper
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / 'frontend'
@@ -127,6 +129,9 @@ def export_data(data_dir: Path, seed: int = DEFAULT_SEED) -> None:
         for by, value in sorted({fact for n in nodes for fact in node_topology(n.labels).items() if fact[1]}):
             _write(out / 'outage' / by / f'{value}.json', simulate_outage(by, value, nodes, pods))
         _write(out / 'consolidation.json', simulate_consolidation(nodes, pods, pdbs))
+        # One sample at the default margin: the demo's usage never moves.
+        window, peaks = UsageSampler(registry.get).record(c['context'], cluster.get_usage()['pods'], pods)
+        _write(out / 'rightsizing.json', simulate_rightsizing(nodes, pods, pdbs, peaks, window))
         _write(out / 'pending.json', simulate_pending(nodes, pods, pdbs=pdbs))
         for preset in FIT_PRESETS:
             _write(out / 'fit' / f"{preset['id']}.json",

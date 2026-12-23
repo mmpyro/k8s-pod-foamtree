@@ -21,11 +21,13 @@ from k8sfoam.src.common.dtos import NodeResources, PodResources
 from k8sfoam.src.common.node_topology import TOPOLOGY_FIELDS
 from k8sfoam.src.pricing import PriceBook
 from k8sfoam.src.report import parse_fail_on, run_report
+from k8sfoam.src.common.rightsizing import DEFAULT_MARGIN, MAX_MARGIN, rightsizing_unavailable, simulate_rightsizing
 from k8sfoam.src.common.scheduler import (DRAIN_SKIPPED_OWNERS, MAX_EXTRA_NODES, MAX_REPLICAS, UnknownTemplate,
                                           simulate_consolidation, simulate_drain, simulate_fit, simulate_outage,
                                           simulate_pending, simulate_replicas)
 from k8sfoam.src.synthetic.client import DEFAULT_CHURN_INTERVAL, SyntheticRegistry
 from k8sfoam.src.synthetic.scenarios import DEFAULT_SEED
+from k8sfoam.src.usage_peaks import SAMPLE_INTERVAL, UsageSampler
 from urllib.parse import urlparse
 
 # Minimum seconds between two `changed` events; a burst in between becomes one.
@@ -248,6 +250,21 @@ def parse_replica_count(value: Optional[str]) -> int:
     return count
 
 
+def parse_margin(value: Optional[str]) -> float:
+    """`margin` of a right-sizing simulation, in percent. Raises ValueError unless it is 0..MAX_MARGIN."""
+    if value is None:
+        return DEFAULT_MARGIN
+    message = f'margin must be a number from 0 to {MAX_MARGIN:g} (percent), got {value!r}'
+    try:
+        margin = float(value)
+    except ValueError:
+        raise ValueError(message)
+    # Written so that NaN fails too.
+    if not 0 <= margin <= MAX_MARGIN:
+        raise ValueError(message)
+    return margin
+
+
 ADVISOR_OFF = 'The advisor is not configured: set OPENAI_API_KEY and install k8sfoams[advisor]'
 
 
@@ -371,9 +388,13 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
         price_book = prices or PriceBook(live=synthetic is None)
         registry: Optional[Registry] = synthetic or (CacheRegistry(page_size) if watch else None)
 
-        def cluster(context: Optional[str]) -> Any:
+        def source(context: Optional[str]) -> Any:
             """Nodes and pods of a context: from its watch cache, or listed right now with --no-watch."""
             return registry.get(context) if registry is not None else K8sClient(context, page_size)
+
+        # Every context read through `cluster` also gets its usage peaks sampled, for right-sizing.
+        sampler = UsageSampler(source, SAMPLE_INTERVAL)
+        cluster = sampler.get
 
         @app.before_request
         def guard():
@@ -510,6 +531,26 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             except Exception as ex:
                 return str(ex), 500
 
+        @app.route('/simulate/rightsizing', methods=['GET'])
+        def simulate_cluster_rightsizing():
+            try:
+                margin = parse_margin(request.args.get('margin'))
+            except ValueError as ex:
+                return str(ex), 400
+            context = request.args.get('context')
+            try:
+                k8s_client = cluster(context)
+                nodes, pods = k8s_client.get_node_resources(), [*k8s_client.get_pod_resources()]
+                window, peaks = sampler.peaks(context)
+                if window is None:  # asked before the first background sample
+                    usage = k8s_client.get_usage()
+                    if not usage['available']:
+                        return jsonify(rightsizing_unavailable(usage['reason'], margin))
+                    window, peaks = sampler.record(context, usage['pods'], pods)
+                return jsonify(simulate_rightsizing(nodes, pods, k8s_client.get_disruption_budgets(), peaks, window, margin))
+            except Exception as ex:
+                return str(ex), 500
+
         @app.route('/simulate/replicas/<namespace>/<kind>/<name>', methods=['GET'])
         def simulate_workload_replicas(namespace: str, kind: str, name: str):
             try:
@@ -536,7 +577,7 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             if registry is None:
                 return 'Live updates need the watch cache (started without --no-watch)', 404
             try:
-                events = change_events(registry, request.args.get('context'))
+                events = change_events(sampler, request.args.get('context'))
                 first = next(events)
             except Exception as ex:
                 return str(ex), 500

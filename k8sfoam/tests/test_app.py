@@ -544,6 +544,69 @@ def test_simulate_consolidation_returns_internal_server_error(k8s_client, test_c
     assert response.status_code == 500
 
 
+def usage_answer(**pods):
+    return {'available': True, 'reason': None, 'nodes': {},
+            'pods': {f'/{name}': {'cpu': cpu, 'memory': 1000.0} for name, cpu in pods.items()}}
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_compares_the_plan_before_and_after(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = simulation_cluster()
+    k8s_client.return_value.get_disruption_budgets.return_value = []
+    [pod] = k8s_client.return_value.get_pod_resources()
+    k8s_client.return_value.get_usage.return_value = usage_answer(**{pod.name: 100})
+
+    # When
+    response = test_client.get('/simulate/rightsizing?context=minikube&margin=50')
+    again = test_client.get('/simulate/rightsizing?context=minikube')
+
+    # Then
+    assert response.status_code == 200
+    k8s_client.assert_called_with('minikube', 500)
+    assert response.json['available'] is True and response.json['margin'] == 50
+    assert response.json['window']['samples'] == 1
+    assert response.json['workloads'][0]['suggested']['cpu'] == 150
+    assert response.json['before'] == test_client.get('/simulate/consolidation?context=minikube').json
+    assert response.json['after']['total'] == 2
+    # Only the background thread adds samples from here on.
+    assert again.json['margin'] == 20 and again.json['window']['samples'] == 1
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_says_why_usage_is_unavailable(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = simulation_cluster()
+    k8s_client.return_value.get_usage.return_value = {'available': False, 'reason': 'no metrics-server', 'nodes': {}, 'pods': {}}
+
+    # When
+    response = test_client.get('/simulate/rightsizing')
+
+    # Then
+    assert response.status_code == 200
+    assert response.json['available'] is False and response.json['reason'] == 'no metrics-server'
+    assert response.json['before'] is None and response.json['workloads'] == []
+
+
+@pytest.mark.parametrize('margin', ['', 'x', '-1', '501', 'nan', 'inf'])
+def test_simulate_rightsizing_rejects_a_bad_margin(test_client, margin):
+    # When
+    response = test_client.get('/simulate/rightsizing', query_string={'margin': margin})
+
+    # Then
+    assert response.status_code == 400
+    assert b'margin' in response.data
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_returns_internal_server_error(k8s_client, test_client):
+    # Given
+    k8s_client.return_value.get_node_resources.side_effect = Exception('Cannot connect to k8s api')
+
+    # When / Then
+    assert test_client.get('/simulate/rightsizing').status_code == 500
+
+
 def replica_cluster():
     cluster = simulation_cluster()
     cluster.get_pod_resources.return_value = [PodResources('web-1', 'a', 1000, float(bitmath.GiB(1).kB), [], [], 'default',

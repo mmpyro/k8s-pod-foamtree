@@ -79,6 +79,7 @@ It writes the dashboard (`index.html`, `bundle.js`, `styles.css`) and a `data/` 
 | `data/<context>/drain/<node>.json` | `GET /simulate/drain/<node>`, for every node |
 | `data/<context>/outage/<field>/<value>.json` | `GET /simulate/outage`, for every labelled topology group |
 | `data/<context>/fit/<preset>.json` | `POST /simulate/fit` for each preset pod |
+| `data/<context>/rightsizing.json` | `GET /simulate/rightsizing` at the default margin, from one usage sample |
 | `data/<context>/pending.json` | `POST /simulate/pending` without hypothetical nodes |
 | `data/fit-presets.json` | the preset pods offered by the fit simulator |
 

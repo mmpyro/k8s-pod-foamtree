@@ -120,6 +120,9 @@ def test_export_precomputes_every_drain_preset_and_consolidation(site, path):
         assert read(data / 'fit' / f"{preset['id']}.json")['total'] == len(resources['nodes'])
     consolidation = read(data / 'consolidation.json')
     assert [v['node'] for v in consolidation['nodes']] == [n['name'] for n in resources['nodes']]
+    rightsizing = read(data / 'rightsizing.json')
+    assert rightsizing['available'] is True and rightsizing['margin'] == 20
+    assert rightsizing['before'] == consolidation
     pending = read(data / 'pending.json')
     assert pending['total'] == resources['pendingPods']
     assert pending['hypotheticalNodes'] == []
