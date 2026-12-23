@@ -419,12 +419,6 @@ function pendingSimulation(result) {
   };
 }
 
-// The consolidation plan with the suggested requests in place, outlined the same way.
-function rightsizingSimulation(result) {
-  const sim = consolidationSimulation(result.after);
-  return { ...sim, kind: "rightsizing", summary: `with the suggested requests, ${sim.summary}` };
-}
-
 // Removed nodes read "drained", the ones taking their pods "ok", blocked ones
 // "fail" — even when they take pods too, since why a node stays is the answer.
 function consolidationSimulation(result) {
@@ -441,6 +435,12 @@ function consolidationSimulation(result) {
     ok: n > 0,
     verdicts,
   };
+}
+
+// The consolidation plan with the suggested requests in place, outlined the same way.
+function rightsizingSimulation(result) {
+  const sim = consolidationSimulation(result.after);
+  return { ...sim, kind: "rightsizing", summary: `with the suggested requests, ${sim.summary}` };
 }
 
 // Nodes taking copies read "ok". When the workload cannot grow by the whole

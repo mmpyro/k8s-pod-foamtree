@@ -1139,6 +1139,7 @@ button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger)
   width: 28px; text-align: right;
 }
 .topo-cost { width: 48px; color: var(--text-soft); }
+.cost-share ~ .topo-cost, .cost-idle .topo-cost { width: 56px; }
 .stat-bar.cost-share { width: 36px; flex-shrink: 0; margin-top: 0; }
 .cost-share ~ .health-count, .cost-idle .health-count { min-width: 20px; text-align: right; }
 .cost-share .stat-bar-fill { display: block; background: var(--accent); }
@@ -1470,7 +1471,7 @@ button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger)
   color: var(--warn);
 }
 .sim-group + .sim-group, .sim-note + .sim-group { margin-top: 16px; }
-.sim-note + .sim-group, .sim-summary-warn + .sim-group { margin-top: 12px; }
+.sim-summary-warn + .sim-group { margin-top: 12px; }
 .sim-skipped { display: flex; flex-direction: column; gap: 4px; }
 .sim-report-head { display: flex; align-items: baseline; justify-content: space-between; }
 .sim-link { font-size: 11px; color: var(--text-dim); background: none; border: 0; cursor: pointer; }

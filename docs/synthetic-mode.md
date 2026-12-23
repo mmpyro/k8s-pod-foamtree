@@ -84,8 +84,9 @@ It writes the dashboard (`index.html`, `bundle.js`, `styles.css`) and a `data/` 
 | `data/fit-presets.json` | the preset pods offered by the fit simulator |
 
 The export precomputes every drain, every outage and the pending pods simulation. The fit simulator accepts any pod, so
-the export cannot compute all of its answers ahead of time. In the demo, the fit simulator offers a few presets: a small service,
-a big batch job, the same job with a high priority, an in-memory cache, a GPU inference pod, a scratch-heavy worker and a node agent that tolerates every
+the export cannot compute all of its answers ahead of time. In the demo, the fit simulator offers a few presets: a small
+service, a big batch job, the same job with a high priority, an in-memory cache, a GPU inference pod, a scratch-heavy
+worker and a node agent that tolerates every
 taint. The same limit applies to [hypothetical nodes](simulators.md#what-if-i-add-nodes), which the demo leaves out.
 Run `k8sfoams --synthetic` to try any other pod or node shape.
 
