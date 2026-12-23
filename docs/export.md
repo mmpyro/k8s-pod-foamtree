@@ -17,7 +17,7 @@ embedded demos on this site export too.
 | **PNG image** | ✓ | ✓ | The current view at 2× resolution. |
 | **SVG image** | ✓ | — | The 2D map as real vectors (cards, pods, containers, labels). The 3D view is WebGL, so it has no SVG form. |
 | **JSON report** | ✓ | ✓ | Every node (with its topology) and pod with capacity, requests, QoS, labels, findings, warnings and containers. CPU in millicores, memory in MiB. Extended resources sit under `extended`, in MiB when byte-sized and as a count otherwise. `schemaVersion` and `k8sfoamsVersion` say which format and release wrote it, so the file can be [opened again](#snapshots) later. |
-| **CSV report** | ✓ | ✓ | One row per pod: `context,node,zone,region,node_pool,instance_type,capacity_type,namespace,pod,qos,cpu_millicores,memory_mib,containers,init_containers,findings,node_warnings,matched`. One more column per [extended resource](extended-resources.md) on the cluster follows `memory_mib`, e.g. `nvidia.com/gpu` or `ephemeral_storage_mib`. |
+| **CSV report** | ✓ | ✓ | One row per pod: `context,node,zone,region,node_pool,instance_type,capacity_type,namespace,pod,qos,cpu_millicores,memory_mib,containers,init_containers,findings,node_warnings,matched,monthly_cost_usd`. One more column per [extended resource](extended-resources.md) on the cluster follows `memory_mib`, e.g. `nvidia.com/gpu` or `ephemeral_storage_mib`. |
 | **Copy link** | ✓ | ✓ | Puts a [shareable link](shareable-links.md) to the current view on the clipboard. The item then reads *copied*. |
 | **Open snapshot…** | ✓ | ✓ | Opens a JSON report as a [snapshot](#snapshots). |
 | **Compare with snapshot…** | ✓ | ✓ | Shows the changes between a JSON report and the current view. See [comparing snapshots](#comparing-snapshots). |
@@ -32,6 +32,30 @@ which pods it selected. The file name is `k8sfoams-<context>-<2d|3d|report>-YYYY
 embed web fonts, so exported images use system fonts.
 
 [`k8sfoams report`](cli.md#report) writes the same JSON and CSV reports without the browser, for CI and cron.
+
+## Cost in reports
+
+Both reports carry the [cost per pod](cost.md#cost-per-namespace-and-workload), in USD per month, rounded to cents. A
+pod on a node without a price has `null` in the JSON and a blank cell in the CSV, never `0`.
+
+- **CSV**: the `monthly_cost_usd` column. A CSV has one row per pod, so it has no idle cost and no totals.
+- **JSON**: `monthlyCost` on each pod, and one `cost` object for the whole cluster, whatever the query. `cost` is
+  `null` when no node has a price.
+
+```json
+"cost": {
+  "currency": "USD",
+  "monthly": 1022.4,
+  "idle": 310.15,
+  "unpricedPods": 0,
+  "namespaces": [{"name": "shop", "monthly": 402.1, "pods": 31, "unpricedPods": 0}],
+  "workloads": [{"name": "shop/Deployment/web", "monthly": 120.6, "pods": 6, "unpricedPods": 0}]
+}
+```
+
+`namespaces` and `workloads` list every group, most expensive first. `unpricedPods` counts pods on nodes without a
+price. Pending pods are only in `pendingPods`. When you open a report as a snapshot, k8sfoams computes the costs again
+from the node prices in the file, so reports from older releases show them too.
 
 ## Snapshots
 

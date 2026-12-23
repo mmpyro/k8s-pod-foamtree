@@ -14,7 +14,7 @@ from unittest.mock import patch
 from k8sfoam.src.app import create_app, get_version, main
 from k8sfoam.src.common.node_status import WARNINGS
 from k8sfoam.src.common.pod_audit import FINDINGS
-from k8sfoam.src.report import CSV_COLUMNS, csv_columns, js_round, kb_to_mib, to_csv, to_nodes, violations
+from k8sfoam.src.report import CSV_COLUMNS, cost_report, csv_columns, js_round, kb_to_mib, pod_rows, to_csv, to_nodes, violations, workload_key
 from k8sfoam.src.synthetic.client import SyntheticRegistry
 from k8sfoam.src.synthetic.scenarios import DEFAULT_SEED, ML, PLATFORM, SHOP
 
@@ -62,7 +62,7 @@ def test_report_json_to_a_file(capsys, tmp_path):
     report = json.loads(target.read_text())
     assert code == 0 and out == ''
     assert [*report] == ['schemaVersion', 'k8sfoamsVersion', 'generatedAt', 'context', 'metric', 'query', 'units',
-                         'totals', 'pendingPods', 'pricing', 'nodes']
+                         'totals', 'pendingPods', 'pricing', 'cost', 'nodes']
     assert report['context'] == PLATFORM
     assert report['units']['nvidia.com/gpu'] == 'count'
     assert report['totals']['pods'] == sum(len(n['pods']) for n in report['nodes'])
@@ -269,6 +269,38 @@ def test_ml_cluster_csv_has_a_gpu_column(capsys):
 
     # Then
     assert 'nvidia.com/gpu' in out.splitlines()[0].split(',')
+
+
+def test_cost_report_adds_up_and_never_prices_an_unknown():
+    # Given — 250m of 4 cores and 1/8 of the memory per pod, so memory is the busier axis; n2 has no price
+    nodes = to_nodes({'nodes': [{**node('n1', pods=[pod('a'), pod('b')]), 'price': {'hourly': 1, 'source': 'snapshot'}},
+                                node('n2', pods=[pod('c')])]})
+
+    # When
+    cost = cost_report(nodes)
+
+    # Then
+    assert cost == {'currency': 'USD', 'monthly': 730, 'idle': 547.5, 'unpricedPods': 1,
+                    'namespaces': [{'name': 'ns', 'monthly': 182.5, 'pods': 3, 'unpricedPods': 1}],
+                    'workloads': [{'name': 'a', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
+                                  {'name': 'b', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
+                                  {'name': 'c', 'monthly': None, 'pods': 1, 'unpricedPods': 1}]}
+    assert [r['monthly_cost_usd'] for r in pod_rows(nodes, 'ctx')] == [91.25, 91.25, None]
+    assert cost_report(nodes[1:]) is None
+
+
+@pytest.mark.parametrize('name, owner, key', [
+    ('web-66b6c48dd5-x2vpq', {'kind': 'Deployment', 'name': 'web'}, 'ns/Deployment/web'),
+    ('web-api-66b6c48dd5-x2vpq', None, 'web-api'),
+    ('kube-proxy-x9j2v', None, 'kube-proxy'),
+    ('report-28234560-9jm2t', None, 'report'),
+    ('web-0', None, 'web'),
+    ('kube-apiserver-cp-01', {'kind': 'Node', 'name': 'cp-01'}, 'kube-apiserver-cp-01'),
+    ('debug', None, 'debug'),
+])
+def test_workload_key_matches_the_browser(name, owner, key):
+    # Given / When / Then — the examples in workload.jsx
+    assert workload_key({'name': name, 'namespace': 'ns', 'owner': owner}) == key
 
 
 def test_violations_list_offending_pods_and_nodes():

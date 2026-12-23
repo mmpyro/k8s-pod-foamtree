@@ -1,11 +1,12 @@
 """`k8sfoams report`: the dashboard's JSON / CSV export without the browser, for CI and cron.
 
-A port of app.jsx `toNode()` and export.jsx `reportJson()` / `podRows()` over FoamTreeMapper.combined(), so the
+A port of app.jsx `toNode()`, podcost.js and export.jsx `reportJson()` / `podRows()` over FoamTreeMapper.combined(), so the
 same cluster gives the same file either way (bar `generatedAt`). Change both sides together.
 """
 import argparse
 import json
 import math
+import re
 import sys
 from datetime import datetime, timezone
 from typing import Any, List, Optional, Tuple
@@ -20,10 +21,14 @@ from k8sfoam.src.utils.mappers import FoamTreeMapper
 CSV_COLUMNS = [
     'context', 'node', 'zone', 'region', 'node_pool', 'instance_type', 'capacity_type', 'namespace', 'pod', 'qos',
     'cpu_millicores', 'memory_mib', 'containers', 'init_containers', 'findings', 'node_warnings', 'matched',
+    'monthly_cost_usd',
 ]
 
 # snapshot.js SCHEMA_VERSION: the browser reads the report back; bump both together.
 SCHEMA_VERSION = 1
+
+# cost.jsx HOURS_PER_MONTH.
+HOURS_PER_MONTH = 730
 
 # --fail-on tokens, spelled like the query bar's audit: and health: filters.
 FAIL_ON = {'audit': FINDINGS, 'health': WARNINGS}
@@ -110,13 +115,78 @@ def csv_columns(nodes: list) -> list:
     return [*CSV_COLUMNS[:at], *map(_ext_column, detect_resources(nodes)), *CSV_COLUMNS[at:]]
 
 
+def _rand_token(token: str, min_len: int, max_len: int) -> bool:
+    return min_len <= len(token) <= max_len and re.fullmatch('[bcdfghjklmnpqrstvwxz2456789]+', token) is not None
+
+
+def workload_key(pod: dict) -> str:
+    """workload.jsx workloadKey(): namespace/Kind/name of the owner, else the pod name less its generated suffixes."""
+    owner = pod['owner']
+    if owner and owner.get('name') and owner.get('kind') != 'Node':
+        return f"{pod['namespace']}/{owner['kind']}/{owner['name']}"
+    parts = pod['name'].split('-')
+    if len(parts) < 2:
+        return pod['name']
+    if re.fullmatch('0|[1-9][0-9]{0,2}', parts[-1]):
+        return '-'.join(parts[:-1])
+    if _rand_token(parts[-1], 5, 5):
+        generated_mid = _rand_token(parts[-2], 5, 10) or re.fullmatch('[0-9]{6,}', parts[-2])
+        return '-'.join(parts[:-2] if len(parts) > 2 and generated_mid else parts[:-1])
+    return pod['name']
+
+
+def _cents(value: Optional[float]) -> Optional[float]:
+    return None if value is None else js_round(value * 100) / 100
+
+
+def pod_costs(node: dict) -> list:
+    """podcost.js podCosts(): USD per month per pod, its share of the node's busier resource; None when unpriced."""
+    if not node['price']:
+        return [None] * len(node['pods'])
+    monthly = node['price']['hourly'] * HOURS_PER_MONTH
+    cpu_cap, mem_cap = node['cpuCapacity'] or 1, node['memCapacity'] or 1
+    by_cpu = node['cpuUsed'] / cpu_cap >= node['memUsed'] / mem_cap
+    whole = max(cpu_cap, node['cpuUsed']) if by_cpu else max(mem_cap, node['memUsed'])
+    return [monthly * (p['cpu' if by_cpu else 'mem'] / whole) for p in node['pods']]
+
+
+def cost_report(nodes: list) -> Optional[dict]:
+    """export.jsx reportJson() `cost`: cluster, idle, namespace and workload totals; None when no node has a price."""
+    if not any(n['price'] for n in nodes):
+        return None
+    monthly, idle, unpriced = 0.0, 0.0, 0
+    namespaces: dict = {}
+    workloads: dict = {}
+    for n in nodes:
+        if n['price']:
+            price = n['price']['hourly'] * HOURS_PER_MONTH
+            used = min(1, max(n['cpuUsed'] / (n['cpuCapacity'] or 1), n['memUsed'] / (n['memCapacity'] or 1)))
+            monthly += price
+            idle += price * (1 - used)
+        for p, cost in zip(n['pods'], pod_costs(n)):
+            unpriced += cost is None
+            for groups, key in ((namespaces, p['namespace']), (workloads, workload_key(p))):
+                g = groups.setdefault(key, {'name': key, 'monthly': 0, 'pods': 0, 'unpricedPods': 0})
+                g['pods'] += 1
+                g['unpricedPods'] += cost is None
+                g['monthly'] += cost or 0
+
+    def ranked(groups: dict) -> list:
+        rows = [{**g, 'monthly': None if g['unpricedPods'] == g['pods'] else g['monthly']} for g in groups.values()]
+        rows.sort(key=lambda g: (g['monthly'] is None, -(g['monthly'] or 0), g['name']))
+        return [{**g, 'monthly': _cents(g['monthly'])} for g in rows]
+
+    return {'currency': 'USD', 'monthly': _cents(monthly), 'idle': _cents(idle), 'unpricedPods': unpriced,
+            'namespaces': ranked(namespaces), 'workloads': ranked(workloads)}
+
+
 def pod_rows(nodes: list, context: str) -> list:
     """export.jsx podRows() with no query: `matched` stays blank."""
     extended = detect_resources(nodes)
     rows = []
     for n in nodes:
         topo = n['topology']
-        for p in n['pods']:
+        for p, cost in zip(n['pods'], pod_costs(n)):
             rows.append({
                 'context': context, 'node': n['name'], 'zone': topo['zone'], 'region': topo['region'],
                 'node_pool': topo['nodePool'], 'instance_type': topo['instanceType'],
@@ -127,6 +197,7 @@ def pod_rows(nodes: list, context: str) -> list:
                 'containers': ';'.join(c['name'] for c in p['containers'] if not c['init']),
                 'init_containers': ';'.join(c['name'] for c in p['containers'] if c['init']),
                 'findings': ';'.join(p['findings']), 'node_warnings': ';'.join(n['warnings']), 'matched': '',
+                'monthly_cost_usd': _cents(cost),
             })
     return rows
 
@@ -167,6 +238,7 @@ def report_json(nodes: list, context: str, pending_pods: int = 0, pricing: Optio
         'units': {'cpu': 'millicores', 'memory': 'MiB',
                   **{name: 'MiB' if is_bytes(name) else 'count' for name in detect_resources(nodes)}},
         'totals': totals(nodes), 'pendingPods': pending_pods or 0, 'pricing': pricing or None,
+        'cost': cost_report(nodes),
         'nodes': [{
             'name': n['name'], 'topology': n['topology'],
             'cpuCapacity': n['cpuCapacity'], 'cpuUsed': n['cpuUsed'],
@@ -177,7 +249,8 @@ def report_json(nodes: list, context: str, pending_pods: int = 0, pricing: Optio
             'pods': [{'name': p['name'], 'namespace': p['namespace'], 'owner': p['owner'], 'qos': p['qos'],
                       'labels': p['labels'], 'hasInit': p['hasInit'], 'cpu': p['cpu'], 'mem': p['mem'], 'extended': p['ext'],
                       'findings': p['findings'], 'priority': p['priority'], 'priorityClass': p['priorityClass'],
-                      'preemptionPolicy': p['preemptionPolicy'], 'containers': p['containers']} for p in n['pods']],
+                      'preemptionPolicy': p['preemptionPolicy'], 'monthlyCost': _cents(cost), 'containers': p['containers']}
+                     for p, cost in zip(n['pods'], pod_costs(n))],
         } for n in nodes],
     }
     return json.dumps(js_number(report), indent=2, ensure_ascii=False)

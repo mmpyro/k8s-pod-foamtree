@@ -69,6 +69,12 @@ test("a report from before schema versioning reads as version 1", () => {
   assert.equal(snap.payload.nodes.length, 1);
 });
 
+test("the exported costs are ignored on load: the app computes them again", () => {
+  const r = report({ cost: { currency: "USD", monthly: 146, idle: 0, unpricedPods: 0, namespaces: [], workloads: [] } });
+  r.nodes[0].pods[0].monthlyCost = 9.13;
+  assert.deepEqual(parseReport(JSON.stringify(r), isBytes), parseReport(JSON.stringify(report()), isBytes));
+});
+
 test("a newer schema is refused with a message naming the versions", () => {
   const r = report({ schemaVersion: SCHEMA_VERSION + 1, k8sfoamsVersion: "9.0.0" });
   assert.throws(() => parseReport(JSON.stringify(r), isBytes), /k8sfoams 9\.0\.0 .*please upgrade/);
