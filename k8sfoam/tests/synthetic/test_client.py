@@ -98,7 +98,7 @@ def test_registry_keeps_clusters_changing_in_the_background():
     assert version > 0
 
 
-def test_usage_covers_every_scheduled_pod_and_sums_onto_nodes():
+def test_usage_covers_every_scheduled_pod():
     # Given
     cluster = SyntheticCluster(shop())
     pods = [p for p in cluster.get_pod_resources() if p.node_name]
@@ -106,13 +106,10 @@ def test_usage_covers_every_scheduled_pod_and_sums_onto_nodes():
     # When
     usage = cluster.get_usage()
 
-    # Then — every bound pod has usage, some above their request, and a node is at least its pods' sum
+    # Then — every bound pod has usage, some above their request
     assert usage['available'] is True
     assert set(usage['pods']) == {f'{p.namespace}/{p.name}' for p in pods}
     assert any(usage['pods'][f'{p.namespace}/{p.name}']['cpu'] > p.cpu for p in pods if p.cpu)
-    node = pods[0].node_name
-    on_node = sum(usage['pods'][f'{p.namespace}/{p.name}']['cpu'] for p in pods if p.node_name == node)
-    assert usage['nodes'][node]['cpu'] > on_node
 
 
 def test_usage_is_stable_until_the_cluster_churns():

@@ -35,7 +35,7 @@ def policy_v1(context: Optional[str]) -> Any:
 
 
 METRICS_HINTS = {404: 'metrics-server is not installed', 503: 'metrics-server is not ready',
-                 403: 'your kubeconfig user may not list metrics.k8s.io pods and nodes'}
+                 403: 'your kubeconfig user may not list metrics.k8s.io pods'}
 
 
 @cache
@@ -49,7 +49,7 @@ def _usage(usage: Dict[str, str]) -> Dict[str, float]:
 
 
 def list_usage(context: Optional[str]) -> Dict[str, Any]:
-    """Live cpu/memory usage of every node and pod from metrics-server.
+    """Live cpu/memory usage of every pod from metrics-server.
 
     `available` is False with a `reason` when the metrics API answers an error: 404 when
     metrics-server is not installed, 503 when it is down, 403 when RBAC denies it.
@@ -57,18 +57,16 @@ def list_usage(context: Optional[str]) -> Dict[str, Any]:
     """
     api = metrics_v1(context)
     try:
-        nodes = api.list_cluster_custom_object('metrics.k8s.io', 'v1beta1', 'nodes')['items']
         pods = api.list_cluster_custom_object('metrics.k8s.io', 'v1beta1', 'pods')['items']
     except ApiException as ex:
         hint = METRICS_HINTS.get(ex.status, ex.reason or 'error')
-        return {'available': False, 'reason': f'metrics.k8s.io answered {ex.status}: {hint}', 'nodes': {}, 'pods': {}}
+        return {'available': False, 'reason': f'metrics.k8s.io answered {ex.status}: {hint}', 'pods': {}}
     pod_usage = {}
     for pod in pods:
         containers = [_usage(c.get('usage') or {}) for c in pod.get('containers') or []]
         pod_usage[f"{pod['metadata']['namespace']}/{pod['metadata']['name']}"] = {
             'cpu': sum(c['cpu'] for c in containers), 'memory': sum(c['memory'] for c in containers)}
-    return {'available': True, 'reason': None, 'pods': pod_usage,
-            'nodes': {n['metadata']['name']: _usage(n.get('usage') or {}) for n in nodes}}
+    return {'available': True, 'reason': None, 'pods': pod_usage}
 
 
 def list_all(func: Callable[..., Any], page_size: int, **kwargs) -> Tuple[List[Any], Optional[str]]:

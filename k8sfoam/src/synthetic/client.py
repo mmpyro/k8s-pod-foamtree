@@ -52,7 +52,7 @@ class SyntheticCluster():
     def get_usage(self) -> Dict[str, Any]:
         """Generated metrics-server answer: each pod uses a seeded share of its request, redrawn on every churn."""
         with self.__changed:
-            nodes, pods, version = self.__nodes, self.__pods, self.__version
+            pods, version = self.__pods, self.__version
         pod_usage = {}
         for pod in pods:
             if pod.node_name is None:
@@ -64,17 +64,7 @@ class SyntheticCluster():
                 # BestEffort pods request nothing but still use a little.
                 'cpu': round((pod.cpu or 0) * ratio) or rng.randint(5, 50),
                 'memory': round((pod.memory or 0) * rng.uniform(0.6, 1.0) * ratio) or rng.randint(10_000, 200_000)}
-        node_usage = {}
-        for node in nodes:
-            # kubelet, the runtime and system daemons outside any pod.
-            used = {'cpu': round((node.cpu or 0) * 0.03), 'memory': round((node.memory or 0) * 0.05)}
-            node_usage[node.name] = used
-        for pod in pods:
-            usage = pod_usage.get(f'{pod.namespace}/{pod.name}')
-            if usage and pod.node_name in node_usage:
-                node_usage[pod.node_name]['cpu'] += usage['cpu']
-                node_usage[pod.node_name]['memory'] += usage['memory']
-        return {'available': True, 'reason': None, 'nodes': node_usage, 'pods': pod_usage}
+        return {'available': True, 'reason': None, 'pods': pod_usage}
 
     def churn(self) -> str:
         """Apply one random change to the cluster and tell the watchers."""

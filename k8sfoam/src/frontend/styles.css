@@ -572,6 +572,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 .usage-bar > i { border-radius: 3px; min-width: 0; }
 .usage-bar .is-used { background: #A8C0FF; min-width: 4px; }
 .usage-bar .is-idle { background: repeating-linear-gradient(135deg, rgba(168,192,255,.28) 0 3px, transparent 3px 7px), #2A3566; box-shadow: inset 0 0 0 1px #3E4B8C; }
+.usage-bar .is-other { background: #3E4A72; }
 .usage-bar .is-free { border: 1px dashed #3E4A72; }
 .usage-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .usage-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
