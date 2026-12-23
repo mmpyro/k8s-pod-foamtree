@@ -1015,7 +1015,7 @@ function App() {
         {/* Active simulation — explains the green/red node outlines. A strip,
             not a header chip: the header title has no room left at laptop widths. */}
         {sim && (
-          <div className={`sim-strip ${sim.ok ? "sim-strip-ok" : "sim-strip-fail"}`}>
+          <div className={`sim-strip sim-strip-${sim.tone}`}>
             <span className="sim-strip-kind">{SIM_KINDS[sim.kind]}</span>
             <span>{sim.summary}</span>
             {sim.kind === "consolidation" || sim.kind === "rightsizing" ? (

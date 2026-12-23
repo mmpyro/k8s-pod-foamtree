@@ -152,7 +152,8 @@ workload. Pauses, such as a sleeping laptop, do not count as watched. Under 24 h
 not representative yet.
 
 **Suggested requests.** The suggestion is the peak plus a margin, 20 % by default. It is never below 10m CPU and 16 MiB,
-or below what an init container requests.
+or below what an init container requests. Suggested memory stops at the memory limit of the pod, because Kubernetes
+refuses a request above the limit. A workload that peaks close to its limit therefore gets less than the margin.
 
 - A suggestion can be **higher** than the request. A workload that uses more than it requests is raised in the
   simulation. Without that, the plan would promise room that is not there. So the plan can also get smaller.
@@ -298,7 +299,7 @@ While a result is on screen, both views outline the nodes:
 - red: the node cannot
 - grey: the drained, lost or planned-for-removal node
 
-A strip above the map summarises the result. `Esc` or the strip's `×` clears it.
+A strip above the map summarises the result. It is amber when pods only get a place by evicting others. `Esc` or the strip's `×` clears it.
 
 While their result is on screen, hypothetical nodes appear next to the real ones. The 2D map shows them as dashed
 cards, and the 3D view shows them as ghost plates with a dashed edge. Their size comes from their allocatable, and they

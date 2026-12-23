@@ -39,6 +39,27 @@ def test_suggestion_never_goes_below_an_init_container_request():
     assert suggest(Peak(100, 0.1 * GI, WINDOW), 20, [pod('web-1', init=init)]) == {'cpu': 2000, 'memory': GI}
 
 
+@pytest.mark.parametrize('limits, init, expected', [
+    ([GI], [], GI),
+    ([GI / 2, GI / 2], [], GI),
+    ([GI, None], [], 1.2 * GI),
+    ([2 * GI], [], 1.2 * GI),
+    ([MIN_MEMORY / 2], [], MIN_MEMORY / 2),
+    ([GI], [ContainerResources('migrate', 0, 3 * GI)], 3 * GI),
+], ids=['capped', 'containers add up', 'one unlimited', 'room to spare', 'limit below the floor', 'init container above it'])
+def test_suggested_memory_stops_at_the_pod_limit(limits, init, expected):
+    # Given: a peak at 1 GiB, 1.2 GiB with the margin
+    own = [pod('web-1', init=init)._replace(containers=[ContainerResources('app', 100, GI, limit) for limit in limits])]
+
+    # When / Then
+    assert suggest(Peak(100, GI, WINDOW), 20, own)['memory'] == pytest.approx(expected)
+
+
+def test_mid_rollout_the_lowest_limit_counts():
+    own = [pod(f'web-{n}')._replace(containers=[ContainerResources('app', 100, GI, n * GI)]) for n in (3, 1, 2)]
+    assert suggest(Peak(100, GI, WINDOW), 20, own)['memory'] == GI
+
+
 def test_lower_requests_free_another_node():
     # Given — two nodes, each too full for the other's pod
     nodes = [NodeResources('a', 4000, 16 * GI), NodeResources('b', 4000, 16 * GI)]

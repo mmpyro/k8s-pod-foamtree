@@ -37,15 +37,26 @@ def describe_window(window: Window) -> Dict[str, Any]:
     return {'firstSample': first, 'lastSample': last, 'samples': window.samples, 'watchedSeconds': round(window.watched)}
 
 
+def _memory_limit(pods: List[PodResources]) -> float:
+    """The most memory a pod may request: Kubernetes refuses a request above the limit.
+
+    A container without a limit leaves its pod unbounded. Mid-rollout the lowest pod limit counts.
+    """
+    return min((sum(c.memory_limit for c in p.containers) for p in pods
+                if p.containers and all(c.memory_limit for c in p.containers)), default=math.inf)
+
+
 def suggest(peak: Peak, margin: float, pods: List[PodResources]) -> Dict[str, float]:
     """Requests per pod: the peak plus `margin` percent, above the floors and the init containers' requests.
 
+    Memory stops at the pod's limit, even when that leaves less than the margin.
     Init containers finish before most samples, so their peak is unknown, and the
     scheduler reserves the larger of the two.
     """
     init = [c for p in pods for c in p.init_containers or []]
+    memory = min(max(MIN_MEMORY, peak.memory * (100 + margin) / 100), _memory_limit(pods))
     return {'cpu': max(MIN_CPU, math.ceil(peak.cpu * (100 + margin) / 100), *(c.cpu or 0 for c in init)),
-            'memory': max(MIN_MEMORY, peak.memory * (100 + margin) / 100, *(c.memory or 0 for c in init))}
+            'memory': max([memory, *(c.memory or 0 for c in init)])}
 
 
 def _overcommitted(nodes: List[NodeResources], pods: List[PodResources]) -> set:

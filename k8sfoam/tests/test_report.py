@@ -282,9 +282,9 @@ def test_cost_report_adds_up_and_never_prices_an_unknown():
     # Then
     assert cost == {'currency': 'USD', 'monthly': 730, 'idle': 547.5, 'unpricedPods': 1,
                     'namespaces': [{'name': 'ns', 'monthly': 182.5, 'pods': 3, 'unpricedPods': 1}],
-                    'workloads': [{'name': 'a', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
-                                  {'name': 'b', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
-                                  {'name': 'c', 'monthly': None, 'pods': 1, 'unpricedPods': 1}]}
+                    'workloads': [{'name': 'ns/a', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
+                                  {'name': 'ns/b', 'monthly': 91.25, 'pods': 1, 'unpricedPods': 0},
+                                  {'name': 'ns/c', 'monthly': None, 'pods': 1, 'unpricedPods': 1}]}
     assert [r['monthly_cost_usd'] for r in pod_rows(nodes, 'ctx')] == [91.25, 91.25, None]
     assert cost_report(nodes[1:]) is None
 
@@ -308,12 +308,12 @@ def test_priorities_do_not_change_the_cost_report(context):
 
 @pytest.mark.parametrize('name, owner, key', [
     ('web-66b6c48dd5-x2vpq', {'kind': 'Deployment', 'name': 'web'}, 'ns/Deployment/web'),
-    ('web-api-66b6c48dd5-x2vpq', None, 'web-api'),
-    ('kube-proxy-x9j2v', None, 'kube-proxy'),
-    ('report-28234560-9jm2t', None, 'report'),
-    ('web-0', None, 'web'),
-    ('kube-apiserver-cp-01', {'kind': 'Node', 'name': 'cp-01'}, 'kube-apiserver-cp-01'),
-    ('debug', None, 'debug'),
+    ('web-api-66b6c48dd5-x2vpq', None, 'ns/web-api'),
+    ('kube-proxy-x9j2v', None, 'ns/kube-proxy'),
+    ('report-28234560-9jm2t', None, 'ns/report'),
+    ('web-0', None, 'ns/web'),
+    ('kube-apiserver-cp-01', {'kind': 'Node', 'name': 'cp-01'}, 'ns/kube-apiserver-cp-01'),
+    ('debug', None, 'ns/debug'),
 ])
 def test_workload_key_matches_the_browser(name, owner, key):
     # Given / When / Then — the examples in workload.jsx

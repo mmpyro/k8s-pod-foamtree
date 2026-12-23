@@ -3,7 +3,8 @@
 // "namespace/Kind/name", so same-named workloads in two namespaces never merge.
 //
 // Snapshots and old data carry no owner, and neither do naked and static pods
-// worth grouping, so those fall back to recovering the owner from the pod name.
+// worth grouping, so those fall back to recovering the owner from the pod name,
+// as "namespace/name".
 // Kubernetes builds pod names by appending generated suffixes to the owner's
 // name, so the owner can be recovered by stripping them back off:
 //
@@ -60,7 +61,7 @@ function workloadKey(pod) {
   if (!pod) return "";
   const owner = pod.owner;
   if (owner && owner.name && owner.kind !== "Node") return `${pod.namespace}/${owner.kind}/${owner.name}`;
-  return nameKey(pod.name);
+  return `${pod.namespace}/${nameKey(pod.name)}`;
 }
 
 // What a person calls the workload: the owner name without namespace and kind.

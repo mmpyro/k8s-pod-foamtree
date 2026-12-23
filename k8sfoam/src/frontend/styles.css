@@ -1390,6 +1390,7 @@ button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger)
   border-bottom: 1px solid;
 }
 .sim-strip-ok { background: rgba(16,185,129,.08); border-color: rgba(16,185,129,.35); }
+.sim-strip-warn { background: rgba(245,158,11,.08); border-color: rgba(245,158,11,.35); }
 .sim-strip-fail { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.35); }
 .sim-strip-kind { color: var(--text-soft); text-transform: uppercase; letter-spacing: .08em; font-size: 10px; }
 .sim-strip-legend { margin-left: auto; display: flex; gap: 6px; }

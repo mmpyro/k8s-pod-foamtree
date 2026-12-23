@@ -28,7 +28,7 @@ bad token and the reason under it. A half-typed `ns:` never blanks the view.
 | Token | Matches | Notes |
 | --- | --- | --- |
 | `ns:<name>` | pod namespace, exact | case-insensitive (`ns:Kube-System` works) |
-| `workload:<glob>` | pods of a workload, written `namespace/Kind/name` | globs like `node:` (`workload:shop/*`, `workload:*/web`). A pod without an owner goes by its own name, without the generated suffix |
+| `workload:<glob>` | pods of a workload, written `namespace/Kind/name` | globs like `node:` (`workload:shop/*`, `workload:*/web`). A pod without an owner goes by `namespace/name`, without the generated suffix (`workload:shop/debug`, `workload:*/debug`) |
 | `node:<glob>` | node the pod is scheduled on | `*` is the only wildcard. Anchored: the whole name must match. Case-insensitive |
 | `qos:<class>` | [QoS class](qos.md): `Guaranteed`, `Burstable`, `BestEffort` | case-insensitive. Any other value is an error |
 | `priority:<comparison>` | pod priority: `priority:>=1000`, `priority:>0`, `priority:<=0`, `priority:<0`, or `priority:0` for an exact value | whole numbers, negative ones too. A pod without a priority counts as 0. A [snapshot](export.md#comparing-snapshots) from an older version has no priorities, so none of its pods match |

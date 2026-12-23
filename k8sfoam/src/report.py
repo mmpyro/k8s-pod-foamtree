@@ -119,20 +119,25 @@ def _rand_token(token: str, min_len: int, max_len: int) -> bool:
     return min_len <= len(token) <= max_len and re.fullmatch('[bcdfghjklmnpqrstvwxz2456789]+', token) is not None
 
 
-def workload_key(pod: dict) -> str:
-    """workload.jsx workloadKey(): namespace/Kind/name of the owner, else the pod name less its generated suffixes."""
-    owner = pod['owner']
-    if owner and owner.get('name') and owner.get('kind') != 'Node':
-        return f"{pod['namespace']}/{owner['kind']}/{owner['name']}"
-    parts = pod['name'].split('-')
+def _name_key(name: str) -> str:
+    """workload.jsx nameKey(): the pod name less its generated suffixes."""
+    parts = name.split('-')
     if len(parts) < 2:
-        return pod['name']
+        return name
     if re.fullmatch('0|[1-9][0-9]{0,2}', parts[-1]):
         return '-'.join(parts[:-1])
     if _rand_token(parts[-1], 5, 5):
         generated_mid = _rand_token(parts[-2], 5, 10) or re.fullmatch('[0-9]{6,}', parts[-2])
         return '-'.join(parts[:-2] if len(parts) > 2 and generated_mid else parts[:-1])
-    return pod['name']
+    return name
+
+
+def workload_key(pod: dict) -> str:
+    """workload.jsx workloadKey(): namespace/Kind/name of the owner, else namespace/name from the pod name."""
+    owner = pod['owner']
+    if owner and owner.get('name') and owner.get('kind') != 'Node':
+        return f"{pod['namespace']}/{owner['kind']}/{owner['name']}"
+    return f"{pod['namespace']}/{_name_key(pod['name'])}"
 
 
 def _cents(value: Optional[float]) -> Optional[float]:

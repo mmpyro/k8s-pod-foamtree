@@ -53,6 +53,16 @@ const cluster = () => [
   node("n2", [pod("web-3", "shop", 500, 0, web), pod("job-1", "batch", 500, 0, { kind: "Job", name: "job" })], { hourly: null }),
 ];
 
+test("same-named pods without an owner stay apart per namespace, each with its own query", () => {
+  const nodes = [node("n", [pod("debug", "team-a", 100, 0), pod("debug", "team-b", 300, 0)])];
+  const { workloads } = costBreakdown(nodes);
+  assert.deepEqual(workloads.map(w => [w.key, w.label, w.pods]), [["team-b/debug", "debug", 1], ["team-a/debug", "debug", 1]]);
+  for (const w of workloads) {
+    const matched = nodes[0].pods.filter(p => podMatches(p, parseQuery(w.token), nodes[0]));
+    assert.deepEqual(matched.map(p => p.namespace), [w.key.split("/")[0]]);
+  }
+});
+
 test("groups are ranked, and unpriced pods are counted, never $0", () => {
   const b = costBreakdown(cluster());
   near(b.monthly, 730);

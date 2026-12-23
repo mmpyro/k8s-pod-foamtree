@@ -359,7 +359,7 @@ function fitSimulation(result) {
     summary: pre
       ? `fits on ${pre.node} only ${byEvicting(pre.evicts.length)}`
       : `fits ${result.fits} / ${result.total} nodes${extra ? ` (${extra} hypothetical)` : ""}`,
-    ok: result.fits > 0,
+    tone: summaryTone(result.fits || pre, pre),
     verdicts: new Map(result.nodes.map(n => [n.node, n.fits || (pre && pre.node === n.node) ? "ok" : "fail"])),
     hypothetical: hypotheticalNodes(result),
   };
@@ -379,7 +379,7 @@ function drainSimulation(result) {
   return {
     kind: "drain",
     summary: blocked ? `${summary}, ${blocked} held by PDB` : summary,
-    ok: result.fits && !blocked,
+    tone: summaryTone(!result.pending.length && !blocked, result.displaced),
     verdicts,
     hypothetical: hypotheticalNodes(result, result.placements),
   };
@@ -397,7 +397,7 @@ function outageSimulation(result) {
     summary: `lose ${result.value} (${plural(result.nodes.length, "node")}): ` +
       (parts.join(", ") || `${plural(result.placements.length, "pod")} ${result.displaced ? "placed" : "fit"}`) +
       (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
-    ok: result.fits && !result.lost.length,
+    tone: summaryTone(!result.pending.length && !result.lost.length, result.displaced),
     verdicts,
   };
 }
@@ -413,7 +413,7 @@ function pendingSimulation(result) {
       ? `${result.pending.length} of ${plural(result.total, "pending pod")} still pending${withExtra}`
       : `${plural(result.total, "pending pod")} ${result.displaced ? "placed" : "fit"}${withExtra}`) +
       (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
-    ok: result.fits,
+    tone: summaryTone(!result.pending.length, result.displaced),
     verdicts,
     hypothetical: hypotheticalNodes(result, result.placements),
   };
@@ -432,7 +432,7 @@ function consolidationSimulation(result) {
   return {
     kind: "consolidation",
     summary: n ? `${n} of ${result.total} nodes could be removed` : "no node could be removed",
-    ok: n > 0,
+    tone: summaryTone(n > 0),
     verdicts,
   };
 }
@@ -458,7 +458,7 @@ function replicasSimulation(result) {
     summary: `${name} +${result.requested}: ` +
       (short ? `${result.placed} ${result.displaced ? "placed" : "fit"}, ${short} pending` : result.displaced ? "all placed" : "all fit") +
       (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
-    ok: result.fits,
+    tone: summaryTone(!short, result.displaced),
     verdicts,
   };
 }
