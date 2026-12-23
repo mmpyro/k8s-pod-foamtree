@@ -115,6 +115,21 @@ def test_usage_covers_every_scheduled_pod_and_sums_onto_nodes():
     assert usage['nodes'][node]['cpu'] > on_node
 
 
+def test_usage_peaks_settle_instead_of_climbing_with_every_churn():
+    # Given
+    cluster = SyntheticCluster(shop())
+    key = next(f'{p.namespace}/{p.name}' for p in cluster.get_pod_resources() if p.node_name and p.owner_kind == 'StatefulSet')
+    first = cluster.get_usage()['pods'][key]['cpu']
+
+    # When
+    for _ in range(20):
+        cluster.churn()
+        now = cluster.get_usage()['pods'][key]['cpu']
+
+        # Then
+        assert 0.85 * first <= now <= 1.15 * first
+
+
 def test_usage_is_stable_until_the_cluster_churns():
     # Given
     cluster = SyntheticCluster(shop())

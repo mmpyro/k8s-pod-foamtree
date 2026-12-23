@@ -78,5 +78,7 @@ The rest of the dashboard works as before.
 - Snapshots and snapshot comparisons carry no usage, so the tabs are empty while one is open. The JSON/CSV and image
   exports show requests only.
 - Image exports from the Delta and Scatter tabs draw the 2D map.
-- In [synthetic mode](synthetic-mode.md) and the demo, usage is generated: each pod uses a random share of its
-  request, about one pod in ten goes over it, and the numbers change with every churn.
+- In [synthetic mode](synthetic-mode.md) and the demo, usage is generated: each workload uses a random share of
+  its request, about one workload in ten goes over it, and the numbers move a little with every churn.
+- The tabs show the current usage only. For peaks, see
+  [What if requests matched usage?](simulators.md#what-if-requests-matched-usage).
