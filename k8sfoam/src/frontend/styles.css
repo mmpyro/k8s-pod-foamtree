@@ -1119,13 +1119,26 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   font: inherit; font-size: 11px; text-align: left;
   cursor: default; font-style: italic;
 }
+/* The row and its "Simulate loss" button are siblings: a button cannot hold another. */
+/* Narrow columns, so a zone name still fits next to the button. */
+.topo-line { display: flex; align-items: center; gap: 4px; }
+.topo-line .topo-row { flex: 1; min-width: 0; gap: 4px; }
+.topo-loss {
+  width: 16px; height: 18px; flex-shrink: 0;
+  display: grid; place-items: center;
+  background: none; border: 0; padding: 0;
+  border-radius: 4px;
+  color: var(--text-soft);
+}
+button.topo-loss { cursor: pointer; }
+button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger); }
 .topo-util, .topo-cost {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
-  width: 32px; text-align: right;
+  width: 28px; text-align: right;
 }
-.topo-cost { width: 56px; color: var(--text-soft); }
+.topo-cost { width: 48px; color: var(--text-soft); }
 .stat-bar.cost-share { width: 36px; flex-shrink: 0; margin-top: 0; }
 .cost-share ~ .health-count, .cost-idle .health-count { min-width: 20px; text-align: right; }
 .cost-share .stat-bar-fill { display: block; background: var(--accent); }
@@ -1339,7 +1352,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
    change the card's box and the treemap layout stays put. */
 .node-card.sim-ok { box-shadow: inset 0 0 0 2px var(--ok), 0 0 18px -6px var(--ok); }
 .node-card.sim-fail { box-shadow: inset 0 0 0 2px var(--danger), 0 0 18px -6px var(--danger); }
-.node-card.sim-drained { box-shadow: inset 0 0 0 2px var(--text-soft); opacity: .55; }
+.node-card.sim-drained, .node-card.sim-lost { box-shadow: inset 0 0 0 2px var(--text-soft); opacity: .55; }
 .sim-badge {
   font-family: var(--font-mono);
   font-size: 9px;
@@ -1352,7 +1365,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 }
 .sim-badge-ok { background: rgba(16,185,129,.18); color: var(--ok); }
 .sim-badge-fail { background: rgba(239,68,68,.18); color: var(--danger); }
-.sim-badge-drained { background: var(--bg-3); color: var(--text-dim); }
+.sim-badge-drained, .sim-badge-lost { background: var(--bg-3); color: var(--text-dim); }
 .sim-badge-hyp { background: transparent; color: var(--text-dim); border: 1px dashed var(--text-soft); }
 
 /* Hypothetical nodes: only in the shown simulation, so drawn as dashed ghosts.
@@ -1456,7 +1469,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   background: rgba(245,158,11,.15);
   color: var(--warn);
 }
-.sim-group + .sim-group { margin-top: 16px; }
+.sim-group + .sim-group, .sim-note + .sim-group { margin-top: 16px; }
 .sim-skipped { display: flex; flex-direction: column; gap: 4px; }
 .sim-report-head { display: flex; align-items: baseline; justify-content: space-between; }
 .sim-link { font-size: 11px; color: var(--text-dim); background: none; border: 0; cursor: pointer; }

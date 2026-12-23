@@ -788,6 +788,7 @@ function Scene3D({
     // Simulation verdicts recolour the plate rim and outer glow, like the 2D outline.
     const simColor = {
       ok: hex(token("--ok", "#10b981")), fail: hex(token("--danger", "#ef4444")), drained: hex(token("--text-soft", "#6b7388")),
+      lost: hex(token("--text-soft", "#6b7388")),
     };
     w.recolor = () => {
       if (!w.meshes) return;

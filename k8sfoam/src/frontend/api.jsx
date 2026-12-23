@@ -53,6 +53,10 @@ const serverApi = {
     const url = `/simulate/drain/${encodeURIComponent(nodeName)}${contextParam(ctx)}`;
     return extraNodes.length ? postJson(url, { extraNodes }) : apiFetch(url).then(readJson);
   },
+  // Loses every node whose topology fact `by` (zone, nodePool, …) is `value`.
+  outage: (ctx, by, value) => apiFetch(
+    `/simulate/outage?by=${by}&value=${encodeURIComponent(value)}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
+  ).then(readJson),
   pending: (ctx, extraNodes = []) => postJson(`/simulate/pending${contextParam(ctx)}`, { extraNodes }),
   consolidation: ctx => apiFetch(`/simulate/consolidation${contextParam(ctx)}`).then(readJson),
   replicas: (ctx, workload, count) => apiFetch(
@@ -130,6 +134,8 @@ function staticApi(base) {
       : Promise.reject(new Error(CUSTOM_FIT)))),
     drain: (ctx, nodeName, extraNodes) => withoutExtra(extraNodes,
       () => file(ctx, `drain/${encodeURIComponent(nodeName)}.json`, `Node ${nodeName} not found`)),
+    outage: (ctx, by, value) => file(ctx, `outage/${by}/${encodeURIComponent(value)}.json`,
+      `No node with ${by} ${value}`),
     pending: (ctx, extraNodes) => withoutExtra(extraNodes, () => file(ctx, "pending.json")),
     consolidation: ctx => file(ctx, "consolidation.json"),
     replicas: (ctx, workload, count) => file(ctx, `replicas/${workloadPath(workload)}.json`,

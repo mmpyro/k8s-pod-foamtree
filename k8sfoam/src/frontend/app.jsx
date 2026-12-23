@@ -18,13 +18,13 @@ const { usageRows, usageTotals } = window.k8sUsage;
 const { DeltaView } = window.k8sDelta;
 const { ScatterView } = window.k8sScatter;
 const {
-  FitModal, DrainButton, DrainReport, ConsolidationModal, ReplicasModal, PendingModal, drainSimulation,
+  FitModal, DrainButton, DrainReport, OutageModal, ConsolidationModal, ReplicasModal, PendingModal, drainSimulation,
   scalableWorkload,
 } = window.k8sSimulate;
 const { AdvisorModal, AssistantModal } = window.k8sAdvisor;
 
 const SIM_KINDS = {
-  fit: "Fit simulation", drain: "Drain simulation", consolidation: "Consolidation", replicas: "Replica simulation",
+  fit: "Fit simulation", drain: "Drain simulation", outage: "Outage simulation", consolidation: "Consolidation", replicas: "Replica simulation",
   pending: "Pending pods",
 };
 const { readHash, writeHash } = window.k8sUrlState;
@@ -256,10 +256,12 @@ function App() {
   // previews one, so a pinned selection always wins over the pointer.
   const [selectedWorkload, setSelectedWorkload] = useState(initial.workload);
   const [hoveredWorkload, setHoveredWorkload] = useState(null);
-  // Latest fit, drain, consolidation or replica simulation: { kind, summary, ok, verdicts: Map<node, verdict> }.
+  // Latest fit, drain, outage, consolidation or replica simulation: { kind, summary, ok, verdicts: Map<node, verdict> }.
   // Its verdicts outline nodes in both views until cleared.
   const [sim, setSim] = useState(null);
   const [fitOpen, setFitOpen] = useState(false);
+  // Topology group whose loss is simulated, { by, value, mode }; null while closed.
+  const [outageGroup, setOutageGroup] = useState(null);
   const [consolidationOpen, setConsolidationOpen] = useState(false);
   const [replicasOpen, setReplicasOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
@@ -711,6 +713,7 @@ function App() {
       setHoveredWorkload(null);
       setSim(null);
       setFitOpen(false);
+      setOutageGroup(null);
       setConsolidationOpen(false);
       setReplicasOpen(false);
       setPendingOpen(false);
@@ -938,7 +941,7 @@ function App() {
         qosBreakdown={qosBreakdown}
         colorBy={colorBy} setColorBy={setColorBy}
         groupBy={groupBy} setGroupBy={setGroupBy}
-        topology={topology}
+        topology={topology} onOutage={snapshot ? null : setOutageGroup}
         query={query} setQuery={setQuery}
         cost={cost} pricing={pricing} breakdown={breakdown} pendingPods={snapshot ? snapshot.pendingPods : pendingPods}
         advisor={advisor} advice={ctxAdvice} onAdvisor={openAdvisor} onAssistant={() => setAssistantOpen(true)}
@@ -1021,8 +1024,9 @@ function App() {
             ) : (
               <span className="sim-strip-legend">
                 <span className="sim-badge sim-badge-ok">fits</span>
-                {sim.kind !== "pending" && <span className="sim-badge sim-badge-fail">no fit</span>}
+                {sim.kind !== "pending" && sim.kind !== "outage" && <span className="sim-badge sim-badge-fail">no fit</span>}
                 {sim.kind === "drain" && <span className="sim-badge sim-badge-drained">drained</span>}
+                {sim.kind === "outage" && <span className="sim-badge sim-badge-lost">lost</span>}
               </span>
             )}
             {sim.hypothetical && sim.hypothetical.length > 0 && (
@@ -1106,6 +1110,11 @@ function App() {
           onSimulation={setSim} onClose={() => setPendingOpen(false)} />
       )}
 
+      {outageGroup && (
+        <OutageModal ctx={ctxName} group={outageGroup} memUnit={memUnit} fmtMem={fmtMem}
+          onSimulation={setSim} onClose={() => setOutageGroup(null)} />
+      )}
+
       {consolidationOpen && (
         <ConsolidationModal ctx={ctxName} memUnit={memUnit} fmtMem={fmtMem}
           onSimulation={setSim} onClose={() => setConsolidationOpen(false)} />
@@ -1168,7 +1177,7 @@ function Sidebar({
   open, onToggle, view, setView, zoom, setZoom, metric, setMetric, metrics, totals, memUnit, setMemUnit,
   refreshInterval, setRefreshInterval, liveMode, setLiveMode, liveStatus,
   contexts, contextIdx, setContextIdx, doRefresh, refreshing, lastRefresh, nodeCount, health,
-  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, query, setQuery, cost, pricing, breakdown, pendingPods,
+  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, onOutage, query, setQuery, cost, pricing, breakdown, pendingPods,
   advisor, advice, onAdvisor, onAssistant, error, snapshot, diff, baseline, onEndCompare
 }) {
   const is3d = view === "3d";
@@ -1411,17 +1420,27 @@ function Sidebar({
             {topology.map(g => {
               const on = !!g.token && query.trim() === g.token;
               return (
-                <button key={g.label} className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
-                  disabled={!g.token}
-                  title={`${g.items.length} node${g.items.length === 1 ? "" : "s"} · CPU ${pct(g.cpuUtil)} · Memory ${pct(g.memUtil)}`
-                    + (g.priced ? ` · ${fmtUsd(g.cost)}/mo, ${fmtUsd(g.idleCost)} idle` : "")}
-                  onClick={() => g.token && setQuery(on ? "" : g.token)}>
-                  <span className="health-name">{g.label}</span>
-                  <span className="topo-util" style={{ color: utilColor(g.cpuUtil) }}>{pct(g.cpuUtil)}</span>
-                  <span className="topo-util" style={{ color: utilColor(g.memUtil) }}>{pct(g.memUtil)}</span>
-                  {cost.priced > 0 && <span className="topo-cost">{g.priced ? fmtUsd(g.cost) : "—"}</span>}
-                  <span className="health-count">{g.items.length}</span>
-                </button>
+                <div key={g.label} className="topo-line">
+                  <button className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
+                    disabled={!g.token}
+                    title={`${g.items.length} node${g.items.length === 1 ? "" : "s"} · CPU ${pct(g.cpuUtil)} · Memory ${pct(g.memUtil)}`
+                      + (g.priced ? ` · ${fmtUsd(g.cost)}/mo, ${fmtUsd(g.idleCost)} idle` : "")}
+                    onClick={() => g.token && setQuery(on ? "" : g.token)}>
+                    <span className="health-name">{g.label}</span>
+                    <span className="topo-util" style={{ color: utilColor(g.cpuUtil) }}>{pct(g.cpuUtil)}</span>
+                    <span className="topo-util" style={{ color: utilColor(g.memUtil) }}>{pct(g.memUtil)}</span>
+                    {cost.priced > 0 && <span className="topo-cost">{g.priced ? fmtUsd(g.cost) : "—"}</span>}
+                    <span className="health-count">{g.items.length}</span>
+                  </button>
+                  {onOutage && (g.labelled ? (
+                    <button className="topo-loss" title="Simulate loss: what happens to the pods if all these nodes vanish at once?"
+                      aria-label={`Simulate loss of ${groupMode(groupBy).label.toLowerCase()} ${g.label}`}
+                      onClick={() => onOutage({ by: groupMode(groupBy).field, value: g.key, mode: groupMode(groupBy).label })}>
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6"
+                        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 1.5 L3.5 9 H7.5 L6.5 14.5 L12.5 6.5 H8.5 Z" /></svg>
+                    </button>
+                  ) : <span className="topo-loss" />)}
+                </div>
               );
             })}
           </div>

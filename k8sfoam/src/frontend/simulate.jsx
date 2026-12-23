@@ -1,4 +1,4 @@
-// Scheduling simulators: "Can I fit this pod?", "Simulate drain", the
+// Scheduling simulators: "Can I fit this pod?", "Simulate drain", "Simulate loss", the
 // consolidation finder, "Can I scale this workload?" and "Do the pending pods
 // fit?". The backend runs the scheduler filter and sends verdicts with reason
 // slugs; this file is the single place that decides how they read and which
@@ -344,7 +344,7 @@ function hypotheticalNodes(result, placements = []) {
 
 const hypotheticalCount = result => (result.hypotheticalNodes || []).length;
 
-// Map verdicts: node name → "ok" | "fail" | "drained". `hypothetical` holds
+// Map verdicts: node name → "ok" | "fail" | "drained" | "lost". `hypothetical` holds
 // the ghost nodes to draw next to the real ones.
 function fitSimulation(result) {
   const extra = hypotheticalCount(result);
@@ -377,6 +377,22 @@ function drainSimulation(result) {
     ok: result.fits && !blocked,
     verdicts,
     hypothetical: hypotheticalNodes(result, result.placements),
+  };
+}
+
+// Lost nodes read "lost" and the ones taking their pods "ok".
+function outageSimulation(result) {
+  const verdicts = new Map(result.nodes.map(n => [n, "lost"]));
+  for (const p of result.placements) verdicts.set(p.to, "ok");
+  const parts = [];
+  if (result.pending.length) parts.push(`${result.pending.length} pending`);
+  if (result.lost.length) parts.push(`${plural(result.lost.length, "naked pod")} gone`);
+  return {
+    kind: "outage",
+    summary: `lose ${result.value} (${plural(result.nodes.length, "node")}): ` +
+      (parts.join(", ") || `${plural(result.placements.length, "pod")} fit`),
+    ok: result.fits && !result.lost.length,
+    verdicts,
   };
 }
 
@@ -799,6 +815,132 @@ function DrainReport({ report, ctx, nodes, onReport, memUnit, fmtMem }) {
       )}
       <SimCaveat />
     </>
+  );
+}
+
+/* ─────────── What if we lose a zone or node pool? ─────────── */
+
+function outageHeadline(r) {
+  const moved = r.placements.length + r.pending.length;
+  const left = plural(r.remainingNodes, "remaining node");
+  const lost = r.lost.length
+    ? ` ${plural(r.lost.length, "naked pod")} would be gone for good.` : "";
+  if (moved === 0) return `No pod has to move.${lost}`;
+  if (r.fits) return `All ${plural(moved, "pod")} to move fit on the ${left}.${lost}`;
+  return `${r.pending.length} of ${plural(moved, "pod")} would stay Pending` +
+    `${r.remainingNodes ? ` — the ${left} cannot take them` : " — no node is left"}.${lost}`;
+}
+
+// `group` is { by, value, mode }: a node.topology field, its value and the grouping's label.
+function OutageModal({ ctx, group, memUnit, fmtMem, onSimulation, onClose }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    window.k8sApi.outage(ctx, group.by, group.value)
+      .then(res => {
+        if (!live) return;
+        setResult(res);
+        onSimulation(outageSimulation(res));
+      })
+      .catch(err => live && setError(err.message || String(err)));
+    return () => { live = false; };
+  }, [ctx, group]);
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="overlay-card sim-card" onClick={e => e.stopPropagation()}>
+        <div className="overlay-head">
+          <div>
+            <div className="overlay-title">What if we lose {group.value}?</div>
+            <div className="overlay-sub">
+              {group.mode}{result && <span title={result.nodes.join("\n")}> · {plural(result.nodes.length, "node")} gone at once</span>}
+            </div>
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
+        </div>
+
+        <div className="overlay-pods">
+          {error && <div className="sim-summary sim-summary-fail">Outage simulation failed: {error}</div>}
+          {!result && !error && <div className="sim-note">Simulating the outage…</div>}
+
+          {result && (
+            <>
+              <div className={`sim-summary ${result.fits && !result.lost.length ? "sim-summary-ok" : "sim-summary-fail"}`}>
+                {outageHeadline(result)}
+              </div>
+              <div className="sim-note">
+                PodDisruptionBudgets are ignored: an outage does not ask them. Pods that were already Pending are left out.
+              </div>
+
+              {result.pending.length > 0 && (
+                <div className="sim-group">
+                  <div className="ov-section-title">Would stay Pending · {result.pending.length}</div>
+                  <div className="pod-rows">
+                    {result.pending.map(p => (
+                      <PodLine key={`${p.namespace}/${p.pod}`} p={p} memUnit={memUnit} fmtMem={fmtMem}>
+                        <div className="sim-reasons">
+                          <span>
+                            {result.remainingNodes === 0
+                              ? "no node is left in the cluster"
+                              : `0/${result.remainingNodes} nodes available: ` +
+                                p.reasons.map(x => `${x.nodes} ${reasonLabel(x.slug)}`).join(", ")}
+                          </span>
+                          <span className="sim-muted">was on {p.from}</span>
+                        </div>
+                      </PodLine>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {result.lost.length > 0 && (
+                <div className="sim-group">
+                  <div className="ov-section-title">Lost for good · {result.lost.length}</div>
+                  <div className="sim-skipped">
+                    {result.lost.map(p => (
+                      <div key={`${p.namespace}/${p.pod}`} className="taint-row">
+                        <code>{p.namespace}/{p.pod}</code>
+                        <span className="taint-effect">naked pod on {p.from} — no controller recreates it</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {result.placements.length > 0 && (
+                <div className="sim-group">
+                  <div className="ov-section-title">Rescheduled · {result.placements.length}</div>
+                  <div className="pod-rows">
+                    {result.placements.map(p => (
+                      <PodLine key={`${p.namespace}/${p.pod}`} p={p} memUnit={memUnit} fmtMem={fmtMem}>
+                        <div className="sim-reasons sim-reasons-ok"><span>{p.from} → {p.to}</span></div>
+                      </PodLine>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {result.skipped.length > 0 && (
+                <div className="sim-group">
+                  <div className="ov-section-title">Goes down with its node · {result.skipped.length}</div>
+                  <div className="sim-skipped">
+                    {result.skipped.map(s => (
+                      <div key={`${s.namespace}/${s.pod}`} className="taint-row">
+                        <code>{s.namespace}/{s.pod}</code>
+                        <span className="taint-effect">{s.reason === "static" ? "static pod" : "DaemonSet"} on {s.from}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <SimCaveat />
+            </>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1250,5 +1392,5 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
 window.k8sSimulate = {
   REASONS, reasonLabel, parseSelector, parseTolerations, parseTaints, toExtraNodes, fitSimulation, drainSimulation,
   consolidationSimulation, replicasSimulation, pendingSimulation, scalableWorkload, FitModal, DrainButton, DrainReport,
-  ConsolidationModal, ReplicasModal, PendingModal, CloseIcon,
+  OutageModal, ConsolidationModal, ReplicasModal, PendingModal, CloseIcon,
 };
