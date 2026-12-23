@@ -9,6 +9,8 @@
 const { useState, useEffect } = React;
 const { isBytes } = window.k8sResources;
 const { priorityLabel, parsePriorityField, evictedNames, displacedPods } = window.k8sPriority;
+const { nodeCost, fmtUsd } = window.k8sCost;
+const { planSavings, savingsNote } = window.k8sSavings;
 
 // Ordered the way the backend's filter evaluates them.
 const REASONS = {
@@ -957,13 +959,27 @@ function fmtFreed(freed, memUnit, fmtMem) {
   return parts.join(" / ");
 }
 
-function NodeLine({ v, tone, memUnit, fmtMem, onClick, children }) {
+// Monthly price of a node by name, or null when no node of the cluster has a price
+// (kind, bare metal): the lines then show no cost column at all.
+function nodePricer(nodes) {
+  const costs = new Map(nodes.map(n => [n.name, nodeCost(n)]));
+  return [...costs.values()].some(Boolean) ? name => costs.get(name) || null : null;
+}
+
+function NodeLine({ v, tone, priceOf, memUnit, fmtMem, onClick, children }) {
+  const cost = priceOf && priceOf(v.node);
   return (
-    <div className={`pod-row sim-row sim-row-${tone} ${onClick ? "sim-row-click" : ""}`} onClick={onClick}>
+    <div className={`pod-row sim-row sim-row-${tone} ${priceOf ? "sim-row-cost" : ""} ${onClick ? "sim-row-click" : ""}`} onClick={onClick}>
       <div className="pod-row-name">
         <code>{v.node}</code>
         {children}
       </div>
+      {priceOf && (
+        <div className="pod-row-stat" title={cost ? "The node's full on-demand list price" : "No price for this node"}>
+          <span className="pod-row-num">{cost ? fmtUsd(cost.monthly) : "—"}</span>
+          {cost && <span className="pod-row-unit">/mo</span>}
+        </div>
+      )}
       <div className="pod-row-stat" title="Requests of the pods a drain would move">
         <span className="pod-row-num">{(v.cpu / 1000).toFixed(2)}</span>
         <span className="pod-row-unit">cores</span>
@@ -976,12 +992,12 @@ function NodeLine({ v, tone, memUnit, fmtMem, onClick, children }) {
   );
 }
 
-function PlanStep({ index, step, v, memUnit, fmtMem }) {
+function PlanStep({ index, step, v, priceOf, memUnit, fmtMem }) {
   const [open, setOpen] = useState(false);
   const moves = step.placements.length;
   return (
     <>
-      <NodeLine v={v} tone="ok" memUnit={memUnit} fmtMem={fmtMem} onClick={moves ? () => setOpen(o => !o) : null}>
+      <NodeLine v={v} tone="ok" priceOf={priceOf} memUnit={memUnit} fmtMem={fmtMem} onClick={moves ? () => setOpen(o => !o) : null}>
         <div className="sim-reasons sim-reasons-ok">
           <span className="sim-step">{index + 1}</span>
           <span>{moves ? `${plural(moves, "pod")} move ${open ? "▾" : "▸"}` : "nothing to move"}</span>
@@ -1001,7 +1017,8 @@ function PlanStep({ index, step, v, memUnit, fmtMem }) {
   );
 }
 
-function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
+// `nodes` are the cluster's, for their prices.
+function ConsolidationModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
 
@@ -1020,6 +1037,8 @@ function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
   const byNode = result ? new Map(result.nodes.map(v => [v.node, v])) : new Map();
   const conflicts = result ? result.nodes.filter(v => v.removable && !v.inPlan) : [];
   const blocked = result ? result.nodes.filter(v => !v.removable).sort((a, b) => a.node.localeCompare(b.node)) : [];
+  const priceOf = nodePricer(nodes);
+  const savings = planSavings(result ? result.plan.map(s => s.node) : [], nodes, nodeCost);
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -1040,9 +1059,11 @@ function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
             <>
               <div className={`sim-summary ${result.plan.length ? "sim-summary-ok" : "sim-summary-neutral"}`}>
                 {result.plan.length
-                  ? `${plural(result.plan.length, "node")} of ${result.total} can go, freeing ${fmtFreed(result.freed, memUnit, fmtMem)}.`
+                  ? `${plural(result.plan.length, "node")} of ${result.total} can go, freeing ${fmtFreed(result.freed, memUnit, fmtMem)}` +
+                    `${savings.priced ? `, saving ${fmtUsd(savings.monthly)}/mo` : ""}.`
                   : `No node can be removed — every one of the ${result.total} is either needed for headroom or blocked.`}
               </div>
+              {savingsNote(savings) && <div className="sim-note">{savingsNote(savings)}</div>}
               {result.pdbsChecked === false && <div className="sim-note">{PDB_UNCHECKED}</div>}
 
               {result.plan.length > 0 && (
@@ -1050,7 +1071,7 @@ function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
                   <div className="ov-section-title">Removal plan · {result.plan.length}</div>
                   <div className="pod-rows">
                     {result.plan.map((step, i) => (
-                      <PlanStep key={step.node} index={i} step={step} v={byNode.get(step.node)}
+                      <PlanStep key={step.node} index={i} step={step} v={byNode.get(step.node)} priceOf={priceOf}
                         memUnit={memUnit} fmtMem={fmtMem} />
                     ))}
                   </div>
@@ -1062,7 +1083,7 @@ function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
                   <div className="ov-section-title">Removable alone, not together · {conflicts.length}</div>
                   <div className="pod-rows">
                     {conflicts.map(v => (
-                      <NodeLine key={v.node} v={v} tone="warn" memUnit={memUnit} fmtMem={fmtMem}>
+                      <NodeLine key={v.node} v={v} tone="warn" priceOf={priceOf} memUnit={memUnit} fmtMem={fmtMem}>
                         <div className="sim-reasons sim-reasons-warn">
                           <span title={v.conflictWith.join(", ")}>
                             its pods no longer fit after removing {plural(v.conflictWith.length, "planned node")} first
@@ -1079,7 +1100,7 @@ function ConsolidationModal({ ctx, memUnit, fmtMem, onSimulation, onClose }) {
                   <div className="ov-section-title">Cannot be removed · {blocked.length}</div>
                   <div className="pod-rows">
                     {blocked.map(v => (
-                      <NodeLine key={v.node} v={v} tone="fail" memUnit={memUnit} fmtMem={fmtMem}>
+                      <NodeLine key={v.node} v={v} tone="fail" priceOf={priceOf} memUnit={memUnit} fmtMem={fmtMem}>
                         <div className="sim-reasons">
                           {v.blockers.map(b => <span key={b.slug}>{blockerLabel(b)}</span>)}
                         </div>

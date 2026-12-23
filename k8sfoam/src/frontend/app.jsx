@@ -1116,7 +1116,7 @@ function App() {
       )}
 
       {consolidationOpen && (
-        <ConsolidationModal ctx={ctxName} memUnit={memUnit} fmtMem={fmtMem}
+        <ConsolidationModal ctx={ctxName} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem}
           onSimulation={setSim} onClose={() => setConsolidationOpen(false)} />
       )}
 

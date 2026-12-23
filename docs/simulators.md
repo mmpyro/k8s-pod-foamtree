@@ -114,7 +114,12 @@ It works in two passes:
    simulator lists the others as **removable alone, not together**.
 
 The summary adds up what the plan frees, e.g. *7 nodes of 16 can go, freeing 51.4 CPU / 188 GiB*. The sum includes
-GPUs and other device counts. Each plan step expands to the pods it moves and where they land. On the map, planned
+GPUs and other device counts. It also says what the plan saves per month, e.g. *saving $840/mo*. A removed node saves
+its full monthly price, not only its idle share. Each node line shows its own monthly price. These are
+[on-demand list prices](cost.md): spot nodes are billed lower, so for them the figure is an upper bound. A note says how
+many planned nodes have no price. They are not in the sum. If no planned node has a price, there is no dollar figure.
+
+Each plan step expands to the pods it moves and where they land. On the map, planned
 nodes are grey, the nodes that take their pods are green, and the blocked nodes are red.
 
 On demo-shop, seven nodes can go. The `search-indexer` and analytics nodes from the drain example above are blocked,
