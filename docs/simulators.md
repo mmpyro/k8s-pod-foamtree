@@ -21,6 +21,8 @@ Click the dashed **+** button in the header. Enter a CPU and memory request. You
 - a `nodeSelector` (`zone=a, disk=ssd`)
 - a required node affinity term
 - tolerations (`dedicated=gpu:NoSchedule`, `spot` for any value and effect, `*` for everything)
+- a priority, the number its PriorityClass resolves to (0 when empty). It decides which pods it may
+  [evict](#pods-that-fit-only-by-evicting-others).
 
 Every node gets a verdict. A node that cannot take the pod says why, e.g.
 `Insufficient CPU: requires 4000m, available 1200m`.
@@ -31,19 +33,19 @@ reads `Node affinity mismatch: requires zone In (a,b), spot DoesNotExist`. To se
 [HTTP API](http-api.md).
 
 !!! note "In the demo"
-    The demo answers from precomputed files, so it offers six preset pods instead of free input. On the GPU cluster,
+    The demo answers from precomputed files, so it offers seven preset pods instead of free input. On the GPU cluster,
     try *GPU inference*. Two A100 nodes can take it. A third node has two free GPUs but too little CPU left to run
     the pod, so its GPUs are stranded. Run `k8sfoams --synthetic` to try any pod.
 
 ## Simulate drain
 
 Open a node and click **Simulate drain**. The simulator bin-packs the node's evictable pods onto the other nodes,
-biggest first. Each pod goes onto the passing node with the most headroom left. The report lists where each pod lands
-and which pods would go `Pending`. It also gives a scheduler-style tally
+highest [priority](#pods-that-fit-only-by-evicting-others) first, then biggest first. Each pod goes onto the passing
+node with the most headroom left. The report lists where each pod lands and which pods would go `Pending`. It also gives a scheduler-style tally
 (`0/4 nodes available: 3 insufficient CPU, 1 cordoned`). DaemonSet and static pods stay on the node, and the report
 lists them separately. The report flags naked pods (no controller), because a real drain deletes them for good.
 
-The simulator honours PodDisruptionBudgets the way `kubectl drain` meets them. It evicts pods in the same biggest-first
+The simulator honours PodDisruptionBudgets the way `kubectl drain` meets them. It evicts pods in the same
 order. Each eviction uses up one of `status.disruptionsAllowed` of every budget in the pod's namespace whose selector
 matches the pod. Several evictions from one drain draw on the same budget. Once a budget is used up, the report lists
 its other pods under **Blocked by PDB**, and they stay on the node. `kubectl drain` would keep retrying them.
@@ -95,9 +97,9 @@ and so are the three `catalog-db` nodes held by its PodDisruptionBudget (one of 
 
 This simulator starts from a real pod, so you do not type a pod shape into *Can I fit this pod?*. Click a pod to pin
 its workload. Then click **+N** on the workload chip in the header. The workload's pod is the template. The template
-holds the pod's effective requests, extended resources, `nodeSelector`, node and pod affinity, topology spread and
-tolerations, and the result shows them at the top. The simulator then places copies one after another. Each copy goes
-on the passing node with the most headroom left, against the room that the previous copies left behind.
+holds the pod's effective requests, extended resources, `nodeSelector`, node and pod affinity, topology spread,
+tolerations and priority, and the result shows them at the top. The simulator then places copies one after another.
+Each copy goes on the passing node with the most headroom left, against the room that the previous copies left behind.
 
 The simulation first checks if the workload could double, so the answer is two clicks away. To try another count,
 type any count up to 100 and click **Simulate** again. The headline says how far the workload can grow, e.g.
@@ -119,7 +121,8 @@ node, so it takes only four more copies before every node turns it away.
 ## Do the pending pods fit?
 
 If the cluster has pods that wait for a node, the header shows a chip such as **2 pending · do they fit?**. Click it.
-The simulator places every pending pod the way a drain places evicted pods. The biggest pod goes first. Each pod goes
+The simulator places every pending pod the way a drain places evicted pods. The pod with the highest
+[priority](#pods-that-fit-only-by-evicting-others) goes first, then the biggest. Each pod goes
 on the passing node with the most headroom left, against the room the previous pods took. The result lists the pods that **would be
 placed** and where they go. It also lists the pods that are **still Pending**, with their scheduler-style tally
 (`0/16 nodes available: 1 cordoned, 3
@@ -136,6 +139,50 @@ On demo-shop, two pods are pending and a third is gated. `quarterly-backfill` as
 free. `web-arm-canary` selects `kubernetes.io/arch=arm64`, and every node is amd64.
 
 [Try it on demo-shop](demo/index.html){ .k8s-try target=_blank } (click the *pending* chip in the header).
+
+## Pods that fit only by evicting others
+
+A pod with a higher priority can push others out. When a pod passes no node, *Can I fit this pod?*, *Simulate drain*,
+*Can I scale this workload?* and *Do the pending pods fit?* look for pods to evict, the way kube-scheduler's preemption
+does. The result then says, for example, *It fits on ip-10-0-1-5 only by evicting batch/report-1*. A normal fit always
+wins, and the summary of a run that evicts is amber, never green.
+
+For each node, the simulator:
+
+1. takes out every pod with a **strictly lower** priority and checks that the new pod now passes every filter. A pod
+   without a priority counts as 0.
+2. puts the pods back one by one, as long as the new pod still passes. Pods whose eviction would go past a
+   PodDisruptionBudget come back first, then the highest priority first. The pods that cannot come back are the victims.
+
+Eviction cannot cure a cordon, a NotReady node, a `nodeSelector`, node affinity, a taint or an unmet pod affinity, so such
+a node is left out. Among the other nodes, the simulator picks the one with:
+
+1. the fewest victims that go past a PodDisruptionBudget
+2. the lowest priority of its highest victim
+3. the lowest sum of victim priorities. Like kube-scheduler, it shifts every priority to be positive first, so fewer
+   victims usually win here.
+4. the fewest victims
+5. the first name
+
+The details that differ per pod:
+
+- **PodDisruptionBudgets are best effort here**, as in kube-scheduler. A victim that goes past its budget is marked, not
+  protected. In a drain, the drained pods and the victims draw on the same budgets. If the server may not list PDBs, the
+  report says that they were not checked.
+- **`preemptionPolicy: Never`** keeps a pod from evicting others. It can still be a victim.
+- **DaemonSet pods can be victims**, as in kube-scheduler. This includes the ones on a hypothetical node.
+- **Static pods are never victims**, because the kubelet runs them whatever the API server says.
+
+Victims are listed under **Displaced by preemption**. The simulator **does not place them again**, so check whether they
+have another place to go. Their room and their affinity and spread effects are gone for the pods that come later in
+the run. Pods are placed highest priority first, so a pod placed in a run is never evicted later in the same run.
+
+*Which nodes could be removed?* never counts on preemption. A node whose pods only fit by evicting others is not spare.
+
+On demo-shop, *Can I fit this pod?* has two presets with the same 6 CPUs and 24Gi. *Big batch job* fits nowhere.
+*High-priority big job* fits by evicting one `recs-model` pod.
+
+[Try it on demo-shop](demo/index.html){ .k8s-try target=_blank } (click the dashed **+** and pick a preset).
 
 ## What if I add nodes?
 
@@ -232,5 +279,7 @@ at most one copy per node. A zone-spread workload's copies fill the zones evenly
 the same node.
 
 **Not simulated:** a non-empty `namespaceSelector` on pod affinity terms, and volume zone binding. Such a selector
-needs namespace labels, so only the listed namespaces, or the pod's own, count. So a green verdict is necessary, not
-sufficient.
+needs namespace labels, so only the listed namespaces, or the pod's own, count. Preemption does not place the victims
+again, does not wait for their graceful shutdown, and ignores nodes already nominated for another pod. Between victims
+of equal priority, kube-scheduler keeps the pod that has run the longest. The simulators do not read start times,
+so they go by name. So a green verdict is necessary, not sufficient.
