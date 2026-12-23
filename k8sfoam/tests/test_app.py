@@ -1221,8 +1221,8 @@ def test_cross_origin_posts_are_refused(test_client, origin, refused):
     # Given
     headers = {'Host': 'localhost:8080', **({'Origin': origin} if origin else {})}
 
-    # When: an empty body fails validation (400) once past the origin check.
-    response = test_client.post('/simulate/fit', json={}, headers=headers)
+    # When: a body that is no object fails validation (400) once past the origin check, before any cluster is read.
+    response = test_client.post('/simulate/fit', json=[], headers=headers)
 
     # Then
     assert (response.status_code == 403) is refused
