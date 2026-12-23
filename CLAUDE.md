@@ -36,7 +36,7 @@ flake8: max line length 180. `bundle.js` and `docs/demo/` are generated and giti
 
 A new data source or field must work in all three.
 
-**HTTP API (`app.py` `create_app`).** `/resources[/<type>]`, `/simulate/{fit,drain,pending,consolidation,rightsizing,replicas}`, `/events` (SSE `changed` events, debounced, with heartbeat), `/contexts`. Request bodies are parsed/validated in `app.py` (`parse_*`); errors return plain text with 400/500, which `api.jsx` surfaces as the message.
+**HTTP API (`app.py` `create_app`).** `/resources[/<type>]`, `/simulate/{fit,drain,outage,pending,consolidation,rightsizing,replicas}`, `/events` (SSE `changed` events, debounced, with heartbeat), `/contexts`. Request bodies are parsed/validated in `app.py` (`parse_*`); errors return plain text with 400/500, which `api.jsx` surfaces as the message.
 
 **Scheduler simulation (`common/scheduler.py`).** Pure functions over DTOs that mimic kube-scheduler filtering (requests incl. extended resources, taints/tolerations, node affinity, pod (anti-)affinity, topology spread, PDBs) for the simulators. Hypothetical "extra nodes" come from request bodies.
 
