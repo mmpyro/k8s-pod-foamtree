@@ -395,7 +395,8 @@ function outageSimulation(result) {
   return {
     kind: "outage",
     summary: `lose ${result.value} (${plural(result.nodes.length, "node")}): ` +
-      (parts.join(", ") || `${plural(result.placements.length, "pod")} fit`),
+      (parts.join(", ") || `${plural(result.placements.length, "pod")} ${result.displaced ? "placed" : "fit"}`) +
+      (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
     ok: result.fits && !result.lost.length,
     verdicts,
   };
@@ -837,9 +838,13 @@ function outageHeadline(r) {
   const lost = r.lost.length
     ? ` ${plural(r.lost.length, "naked pod")} would be gone for good.` : "";
   if (moved === 0) return `No pod has to move.${lost}`;
-  if (r.fits) return `All ${plural(moved, "pod")} to move fit on the ${left}.${lost}`;
+  if (!r.pending.length) {
+    return `All ${plural(moved, "pod")} to move ${r.displaced ? "get a place" : "fit"} on the ${left}` +
+      `${r.displaced ? `, but only ${byEvicting(r.displaced)}` : ""}.${lost}`;
+  }
   return `${r.pending.length} of ${plural(moved, "pod")} would stay Pending` +
-    `${r.remainingNodes ? ` — the ${left} cannot take them` : " — no node is left"}.${lost}`;
+    `${r.remainingNodes ? ` — the ${left} cannot take them` : " — no node is left"}` +
+    `${r.displaced ? `, and others only get a place ${byEvicting(r.displaced)}` : ""}.${lost}`;
 }
 
 // `group` is { by, value, mode }: a node.topology field, its value and the grouping's label.
@@ -878,11 +883,11 @@ function OutageModal({ ctx, group, memUnit, fmtMem, onSimulation, onClose }) {
 
           {result && (
             <>
-              <div className={`sim-summary ${result.fits && !result.lost.length ? "sim-summary-ok" : "sim-summary-fail"}`}>
+              <div className={`sim-summary sim-summary-${summaryTone(!result.pending.length && !result.lost.length, result.displaced)}`}>
                 {outageHeadline(result)}
               </div>
               <div className="sim-note">
-                PodDisruptionBudgets are ignored: an outage does not ask them. Pods that were already Pending are left out.
+                PodDisruptionBudgets do not protect the pods that go down: an outage does not ask them. Pods that were already Pending are left out.
               </div>
 
               {result.pending.length > 0 && (
@@ -926,12 +931,17 @@ function OutageModal({ ctx, group, memUnit, fmtMem, onSimulation, onClose }) {
                   <div className="pod-rows">
                     {result.placements.map(p => (
                       <PodLine key={`${p.namespace}/${p.pod}`} p={p} memUnit={memUnit} fmtMem={fmtMem}>
-                        <div className="sim-reasons sim-reasons-ok"><span>{p.from} → {p.to}</span></div>
+                        <div className="sim-reasons sim-reasons-ok">
+                          <span>{p.from} → {p.to}</span>
+                          <EvictsNote evicts={p.evicts} />
+                        </div>
                       </PodLine>
                     ))}
                   </div>
                 </div>
               )}
+
+              <Displaced result={result} unchecked />
 
               {result.skipped.length > 0 && (
                 <div className="sim-group">

@@ -127,7 +127,7 @@ def export_data(data_dir: Path, seed: int = DEFAULT_SEED) -> None:
             _write(out / 'drain' / f'{node.name}.json', simulate_drain(node.name, nodes, pods, pdbs))
         # Label values are [A-Za-z0-9._-] and start and end alphanumeric, so they are safe file names.
         for by, value in sorted({fact for n in nodes for fact in node_topology(n.labels).items() if fact[1]}):
-            _write(out / 'outage' / by / f'{value}.json', simulate_outage(by, value, nodes, pods))
+            _write(out / 'outage' / by / f'{value}.json', simulate_outage(by, value, nodes, pods, pdbs))
         _write(out / 'consolidation.json', simulate_consolidation(nodes, pods, pdbs))
         # One sample at the default margin: the demo's usage never moves.
         window, peaks = UsageSampler(registry.get).record(c['context'], cluster.get_usage()['pods'], pods)

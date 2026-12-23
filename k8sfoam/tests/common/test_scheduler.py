@@ -969,8 +969,9 @@ def test_simulate_outage_never_uses_the_room_of_another_lost_node():
     assert result['remainingNodes'] == 1
     assert result['fits'] is False
     assert result['placements'] == [
-        {'pod': 'small', 'namespace': 'default', 'cpu': 1000, 'memory': 0, 'from': 'a1', 'to': 'b1'}]
-    assert result['pending'] == [{'pod': 'big', 'namespace': 'default', 'cpu': 3000, 'memory': 0, 'from': 'a1',
+        {'pod': 'small', 'namespace': 'default', 'cpu': 1000, 'memory': 0, 'priority': 0, 'from': 'a1', 'to': 'b1',
+         'evicts': []}]
+    assert result['pending'] == [{'pod': 'big', 'namespace': 'default', 'cpu': 3000, 'memory': 0, 'priority': 0, 'from': 'a1',
                                   'reasons': [{'slug': 'insufficient-cpu', 'nodes': 1}]}]
 
 
@@ -1015,6 +1016,47 @@ def test_simulate_outage_of_every_node_leaves_everything_pending():
     assert result['remainingNodes'] == 0
     assert result['fits'] is False
     assert [(p['pod'], p['reasons']) for p in result['pending']] == [('web', [])]
+
+
+def test_simulate_outage_preempts_on_the_surviving_nodes_highest_priority_first():
+    # Given: b1 has room for one pod; the smaller one has the higher priority
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('big', 'a1', 4000, priority=1), pod('high', 'a1', 3000, priority=5), pod('low', 'b1', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods, [])
+
+    # Then: big may not evict high, which was placed in the same run
+    assert [(p['pod'], p['priority'], p['to'], evicted(p['evicts'])) for p in result['placements']] == [('high', 5, 'b1', ['low'])]
+    assert [(p['pod'], p['priority']) for p in result['pending']] == [('big', 1)]
+    assert (result['fits'], result['displaced'], result['pdbsChecked']) == (False, 1, True)
+
+
+def test_simulate_outage_that_evicts_is_not_a_clean_fit():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('high', 'a1', 3000, priority=5), pod('low', 'b1', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then: budgets that could not be read do not fail the run
+    assert (result['pending'], result['fits'], result['displaced'], result['pdbsChecked']) == ([], False, 1, False)
+    assert result['placements'][0]['evicts'][0]['violatesPdb'] is None
+
+
+def test_simulate_outage_uses_budgets_only_for_victims():
+    # Given: db allows one disruption, web none; the pods that go down ask neither
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b'), zoned('b2', 'b')]
+    pods = [pod('db-1', 'a1', 4000, priority=5, labels={'app': 'db'}),
+            pod('web-0', 'b1', 4000, labels={'app': 'web'}), pod('db-0', 'b2', 4000, labels={'app': 'db'})]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods, [budget('db', 1, app='db'), budget('web', 0, app='web')])
+
+    # Then: db-1 going down left db's disruption for db-0; web-0 would go past its budget
+    assert [(p['pod'], p['to'], [(e['pod'], e['violatesPdb']) for e in p['evicts']]) for p in result['placements']] == [
+        ('db-1', 'b2', [('db-0', False)])]
 
 
 def test_simulate_outage_matches_folded_capacity_types_and_unknown_groups_return_none():

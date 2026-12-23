@@ -347,6 +347,25 @@ def test_simulate_outage_places_the_pods_of_a_lost_zone(k8s_client, test_client)
     assert [(p['from'], p['to']) for p in response.json['placements']] == [('a', 'b')]
 
 
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_passes_the_disruption_budgets(k8s_client, test_client):
+    # Given: b is full of a lower priority pod that its budget protects
+    memory = float(bitmath.GiB(1).kB)
+    cluster = k8s_client.return_value = zoned_cluster()
+    cluster.get_pod_resources.return_value = [
+        PodResources('web', 'a', 3000, memory, [], [], 'ns', owner_kind='ReplicaSet', priority=5),
+        PodResources('db', 'b', 3000, memory, [], [], 'ns', owner_kind='ReplicaSet', labels={'app': 'db'})]
+    cluster.get_disruption_budgets.return_value = [
+        DisruptionBudget('db', 'ns', {'matchLabels': {'app': 'db'}, 'matchExpressions': []}, 0)]
+
+    # When
+    result = test_client.get('/simulate/outage?by=zone&value=zone-a').json
+
+    # Then
+    assert (result['fits'], result['displaced'], result['pdbsChecked']) == (False, 1, True)
+    assert result['placements'][0]['evicts'] == [{'namespace': 'ns', 'pod': 'db', 'priority': 0, 'violatesPdb': True}]
+
+
 @pytest.mark.parametrize('query, status', [('', 400), ('by=hostname&value=a', 400), ('by=zone', 400),
                                            ('by=zone&value=', 400), ('by=zone&value=zone-c', 404)])
 @patch('k8sfoam.src.app.K8sClient')

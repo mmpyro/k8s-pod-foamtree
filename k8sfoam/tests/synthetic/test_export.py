@@ -116,6 +116,7 @@ def test_export_precomputes_every_drain_preset_and_consolidation(site, path):
         assert re.fullmatch(r'[A-Za-z0-9._-]+', value)
         outage = read(data / 'outage' / by / f'{value}.json')
         assert outage['nodes'] == sorted(n['name'] for n in resources['nodes'] if n['topology'][by] == value)
+        assert outage['pdbsChecked'] is True
     for preset in FIT_PRESETS:
         assert read(data / 'fit' / f"{preset['id']}.json")['total'] == len(resources['nodes'])
     consolidation = read(data / 'consolidation.json')

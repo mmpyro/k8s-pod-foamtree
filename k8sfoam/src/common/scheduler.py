@@ -972,13 +972,15 @@ def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None,
     }
 
 
-def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources],
-                    pods: Iterable[PodResources]) -> Optional[dict]:
+def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources], pods: Iterable[PodResources],
+                    pdbs: Optional[Iterable[DisruptionBudget]] = None) -> Optional[dict]:
     """Every node whose topology fact `by` (one of TOPOLOGY_FIELDS) is `value` vanishes at once.
 
-    Their pods are packed onto the surviving nodes like a drain's evicted pods, but
-    an outage asks no PodDisruptionBudget, and a naked pod is lost: nothing recreates
-    it. Pods that were already Pending are left out, so the moved pods get the free
+    Their pods are packed onto the surviving nodes like a drain's evicted pods, and
+    may evict pods of lower priority there. But an outage asks no PodDisruptionBudget
+    for the pods that go down: `pdbs` only ranks the victims on the surviving nodes,
+    None means they could not be read. A naked pod is lost: nothing recreates it.
+    Pods that were already Pending are left out, so the moved pods get the free
     room first. Returns None when no node is in the group.
     """
     all_nodes, all_pods = list(nodes), list(pods)
@@ -990,7 +992,9 @@ def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources],
     placement = Placement(remaining, all_pods)
     alloc = {n.name: _allocatable(n) for n in remaining}
 
-    skipped, lost, displaced = [], [], []
+    budgets = _Budgets(pdbs)
+
+    skipped, lost, moving = [], [], []
     for pod in (p for p in all_pods if p.node_name in gone):
         why = DRAIN_SKIPPED_OWNERS.get(pod.owner_kind)
         if why:
@@ -999,23 +1003,26 @@ def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources],
             lost.append({'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0,
                          'memory': pod.memory or 0, 'from': pod.node_name})
         else:
-            displaced.append(pod)
+            moving.append(pod)
 
     placements, pending = [], []
-    for pod in _biggest_first(displaced, alloc):
+    for pod in _queue_order(moving, alloc):
         entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0,
-                 'from': pod.node_name}
-        target, rejections = _bind_best(pod, remaining, free, placement, alloc)
+                 'priority': _priority(pod), 'from': pod.node_name}
+        target, detail = _bind_best(pod, remaining, free, placement, alloc, budgets)
         if target is None:
-            pending.append({**entry, 'reasons': _unschedulable_summary(rejections)})
+            pending.append({**entry, 'reasons': _unschedulable_summary(detail)})
         else:
-            placements.append({**entry, 'to': target})
+            placements.append({**entry, 'to': target, 'evicts': detail})
 
+    displaced = _displaced(placements)
     return {
         'by': by,
         'value': value,
         'nodes': sorted(gone),
-        'fits': not pending,
+        'fits': not pending and not displaced,
+        'displaced': displaced,
+        'pdbsChecked': budgets.checked,
         'remainingNodes': len(remaining),
         'placements': placements,
         'pending': pending,

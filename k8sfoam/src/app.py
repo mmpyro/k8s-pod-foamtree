@@ -500,7 +500,8 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
                 return 'value is required, e.g. by=zone&value=us-east-1a', 400
             try:
                 k8s_client = cluster(request.args.get('context'))
-                result = simulate_outage(by, value, k8s_client.get_node_resources(), k8s_client.get_pod_resources())
+                result = simulate_outage(by, value, k8s_client.get_node_resources(), k8s_client.get_pod_resources(),
+                                         k8s_client.get_disruption_budgets())
             except Exception as ex:
                 return str(ex), 500
             if result is None:
