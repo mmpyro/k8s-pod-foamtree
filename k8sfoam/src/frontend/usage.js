@@ -54,6 +54,14 @@ function usageTotals(rows) {
   return t;
 }
 
+// Where `cap` goes, given the totals of the pods on screen and the rows of every pod.
+// `other` is held by pods the query hides or metrics-server has no sample for: not free.
+function capacitySplit(cap, shown, allRows) {
+  const taken = allRows.reduce((sum, r) => sum + Math.max(r.req, r.live || 0), 0);
+  // Rounded: float noise in the memory sums must not read as other pods.
+  return { other: Math.max(0, Math.round(taken - shown.used - shown.idle)), free: Math.max(0, cap - taken) };
+}
+
 // "0.5%", "161%", "no req", or "n/a" without a sample.
 function fmtRatio(r) {
   if (r === null) return "n/a";
@@ -109,6 +117,6 @@ function logPos(v, [lo, hi], size) {
 }
 
 window.k8sUsage = {
-  USAGE_BANDS, usageBand, usageRatio, usageRows, usageTotals, idleOf, overOf, fmtRatio, sortRows,
+  USAGE_BANDS, usageBand, usageRatio, usageRows, usageTotals, capacitySplit, idleOf, overOf, fmtRatio, sortRows,
   niceCeil, deltaScales, logDomain, logPos,
 };

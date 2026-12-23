@@ -1390,7 +1390,7 @@ def test_cross_origin_posts_are_refused(test_client, origin, refused):
 @patch('k8sfoam.src.app.K8sClient')
 def test_usage_returns_metrics_server_answer(k8s_client, test_client):
     # Given
-    answer = {'available': True, 'reason': None, 'nodes': {'n1': {'cpu': 100, 'memory': 2000.0}},
+    answer = {'available': True, 'reason': None,
               'pods': {'shop/web': {'cpu': 50, 'memory': 1000.0}}}
     k8s_client.return_value.get_usage.return_value = answer
 
@@ -1407,7 +1407,7 @@ def test_usage_returns_metrics_server_answer(k8s_client, test_client):
 def test_usage_passes_unavailable_metrics_through(k8s_client, test_client):
     # Given — the UI greys the mode out on this answer
     answer = {'available': False, 'reason': 'metrics.k8s.io answered 404: metrics-server is not installed',
-              'nodes': {}, 'pods': {}}
+              'pods': {}}
     k8s_client.return_value.get_usage.return_value = answer
 
     # When / Then

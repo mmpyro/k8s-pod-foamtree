@@ -24,8 +24,8 @@ const SORTS = [
 ];
 
 const podId = p => `${p.namespace}/${p.name}`;
-// Tick labels in display units: 0.5, 2.5, 10, never 2.5000000001.
-const fmtTick = v => String(+v.toPrecision(3));
+// Ticks and per-pod values in display units: 0.0293, 2.5, 1234, never 2.5000000001 or a small pod's "0.0".
+const fmtTick = v => String(v >= 100 ? Math.round(v) : +v.toPrecision(3));
 
 // Why a usage tab has nothing to draw, or null.
 function usageEmpty(blocked, rows, shown, queryActive) {
@@ -121,7 +121,7 @@ function DeltaView({
               <div role="columnheader" aria-sort={ariaSort("ratio")}>{sortBtn("ratio", "Ratio")}</div>
             </div>
             {(showAll ? sorted : sorted.slice(0, DELTA_CAP)).map(r => (
-              <DeltaRow key={podId(r.pod)} r={r} scale={scale} div={div} f={f} unit={unit}
+              <DeltaRow key={podId(r.pod)} r={r} scale={scale} div={div} unit={unit}
                 peer={!!selectedWorkload && workloadKey(r.pod) === selectedWorkload}
                 picked={pickedPod === podId(r.pod)} onSelect={onSelect} />
             ))}
@@ -137,7 +137,8 @@ function DeltaView({
   );
 }
 
-function DeltaRow({ r, scale, div, f, unit, peer, picked, onSelect }) {
+function DeltaRow({ r, scale, div, unit, peer, picked, onSelect }) {
+  const f = v => fmtTick(v / div);
   const idle = idleOf(r) / div;
   const over = overOf(r) / div;
   const sp = scale.split * 100;

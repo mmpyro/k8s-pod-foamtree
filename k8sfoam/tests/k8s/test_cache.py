@@ -359,8 +359,7 @@ def test_cache_lists_disruption_budgets_on_demand(core_v1, list_disruption_budge
 @patch('k8sfoam.src.k8s.cache.core_v1')
 def test_cache_reads_usage_from_metrics_server_on_demand(core_v1, metrics_v1):
     # Given — the default (watch) mode has no informer for metrics.k8s.io
-    metrics = {'nodes': {'items': [{'metadata': {'name': 'node-a'}, 'usage': {'cpu': '250m', 'memory': '1000Ki'}}]},
-               'pods': {'items': [{'metadata': {'name': 'web-1', 'namespace': 'shop'},
+    metrics = {'pods': {'items': [{'metadata': {'name': 'web-1', 'namespace': 'shop'},
                                    'containers': [{'name': 'app', 'usage': {'cpu': '50m', 'memory': '500Ki'}}]}]}}
     metrics_v1.return_value.list_cluster_custom_object.side_effect = lambda group, version, plural: metrics[plural]
     cache = ClusterCache('prod', 200)
@@ -371,7 +370,6 @@ def test_cache_reads_usage_from_metrics_server_on_demand(core_v1, metrics_v1):
     # Then — read for this context, in millicores and decimal kB
     metrics_v1.assert_called_with('prod')
     assert usage == {'available': True, 'reason': None,
-                     'nodes': {'node-a': {'cpu': 250, 'memory': 1024.0}},
                      'pods': {'shop/web-1': {'cpu': 50, 'memory': 512.0}}}
 
 

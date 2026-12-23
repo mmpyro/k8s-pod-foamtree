@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 globalThis.window = {};
 await import("../../src/frontend/usage.js");
-const { usageBand, usageRows, usageTotals, sortRows, niceCeil, deltaScales, logDomain, logPos } = window.k8sUsage;
+const { usageBand, usageRows, usageTotals, capacitySplit, sortRows, niceCeil, deltaScales, logDomain, logPos } = window.k8sUsage;
 
 const pod = (name, cpu) => ({ name, namespace: "shop", cpu });
 const rowsOf = (pods, live) => usageRows([{ name: "n1", pods }], p => p.cpu, p => (p.name in live ? live[p.name] : null));
@@ -45,6 +45,15 @@ test("totals: idle and overrun per pod, a pod without a sample adds only its req
   assert.equal(t.over, 300);
   assert.equal(t.none, 1);
   assert.deepEqual(t.bands, { low: 1, over: 1 });
+});
+
+test("capacity held by hidden pods or pods without a sample is other, not free", () => {
+  const split = (all, shown) => capacitySplit(10000, usageTotals(shown), all);
+  const all = rowsOf([pod("pay", 2000), pod("shop", 7000)], { pay: 1000, shop: 6000 });
+  assert.deepEqual(split(all, all), { other: 0, free: 1000 });
+  assert.deepEqual(split(all, all.slice(0, 1)), { other: 7000, free: 1000 });
+  const unsampled = rowsOf([pod("pay", 2000), pod("shop", 7000)], { pay: 1000 });
+  assert.deepEqual(split(unsampled, unsampled), { other: 7000, free: 1000 });
 });
 
 test("niceCeil rounds up to 1, 2 or 5 × 10^k", () => {

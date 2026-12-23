@@ -14,7 +14,7 @@ const {
   isBytes, isDevice, resourceMeta, nodeCap, nodeUsed, detectResources, fmtMem, fmtValue, unitOf, fragmentation,
   metricValue, podUsage, USAGE_BANDS,
 } = window.k8sResources;
-const { usageRows, usageTotals } = window.k8sUsage;
+const { usageRows, usageTotals, capacitySplit } = window.k8sUsage;
 const { DeltaView } = window.k8sDelta;
 const { ScatterView } = window.k8sScatter;
 const {
@@ -133,8 +133,8 @@ function toGhostNodes(sim, offset) {
 
 // GET /usage as the views' lookup: memory converted from kB to MiB like the requests.
 function toUsage(payload) {
-  const conv = m => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, { cpu: v.cpu, mem: kbToMib(v.memory) }]));
-  return { available: !!payload.available, reason: payload.reason || null, nodes: conv(payload.nodes), pods: conv(payload.pods) };
+  const pods = Object.fromEntries(Object.entries(payload.pods || {}).map(([k, v]) => [k, { cpu: v.cpu, mem: kbToMib(v.memory) }]));
+  return { available: !!payload.available, reason: payload.reason || null, pods };
 }
 
 function toNode(n, idx) {
@@ -668,18 +668,18 @@ function App() {
   }, [refreshInterval, contexts.length, liveStatus, !!snapshot]);
 
   const usageView = USAGE_VIEWS.includes(view);
-  // Live usage: read once per context so the tabs know whether metrics-server
-  // answers, then every USAGE_POLL_MS while Delta or Scatter is shown. Not on every data reload:
-  // a busy cluster reloads up to once a second, metrics-server refreshes every ~15 s.
+  // Live usage: read every USAGE_POLL_MS while Delta or Scatter is shown, and dropped on
+  // leaving them so a return never shows old numbers. Not on every data reload: a busy
+  // cluster reloads up to once a second, metrics-server refreshes every ~15 s.
   useEffect(() => {
-    if (!ctxName || snapshot) return;
+    if (!ctxName || snapshot || !usageView) return;
     let stale = false;
     const fetchUsage = () => api.usage(ctxName)
       .then(u => { if (!stale) setUsage({ ...toUsage(u), ctx: ctxName }); })
       .catch(err => { if (!stale) setUsage({ available: false, reason: err.message || String(err), ctx: ctxName }); });
     fetchUsage();
-    const id = usageView && !api.isStatic ? setInterval(fetchUsage, USAGE_POLL_MS) : null;
-    return () => { stale = true; if (id) clearInterval(id); };
+    const id = !api.isStatic ? setInterval(fetchUsage, USAGE_POLL_MS) : null;
+    return () => { stale = true; if (id) clearInterval(id); setUsage(null); };
   }, [ctxName, usageView, !!snapshot]);
   // Why Delta and Scatter have nothing to compare, or null when they can. Snapshots carry no usage.
   const usageBlocked = snapshot || diff ? "Live only: snapshots carry no usage"
@@ -1042,7 +1042,7 @@ function App() {
         )}
 
         {usageStrip && (
-          <UsageStrip nodes={nodes} rows={queryRows} metric={metric} memUnit={memUnit}
+          <UsageStrip nodes={nodes} rows={queryRows} allRows={allUsageRows} metric={metric} memUnit={memUnit}
             filter={usageFilter} setFilter={setUsageFilter} />
         )}
 
@@ -1080,7 +1080,6 @@ function App() {
               nodes={viewNodes}
               match={match}
               metric={metric}
-              memUnit={memUnit}
               hueOf={hueOf}
               colorBy={colorBy}
               groupBy={groupBy}
@@ -2019,17 +2018,15 @@ function Stat({ label, value, unit, pct, className = "" }) {
 
 /* ─────────── Requests vs usage strip ─────────── */
 
-// Where the metric's capacity goes (in use / reserved but idle / free) and the
+// Where the metric's capacity goes (in use / reserved but idle / other pods / free) and the
 // pods per usage ÷ request band. A band chip narrows Delta and Scatter to that band.
-function UsageStrip({ nodes, rows, metric, memUnit, filter, setFilter }) {
+function UsageStrip({ nodes, rows, allRows, metric, memUnit, filter, setFilter }) {
   const s = useMemo(() => {
     const t = usageTotals(rows);
-    t.cap = nodes.reduce((sum, n) => sum + nodeCap(n, metric), 0);
-    return t;
-  }, [nodes, rows, metric]);
-  // Idle per pod, as the Delta card sums it; free is what neither usage nor idle requests take.
-  const idle = s.idle;
-  const free = Math.max(0, s.cap - s.used - s.idle);
+    const cap = nodes.reduce((sum, n) => sum + nodeCap(n, metric), 0);
+    return { ...t, cap, ...capacitySplit(cap, t, allRows) };
+  }, [nodes, rows, allRows, metric]);
+  const { idle, other, free } = s;
   const f = v => fmtValue(v, metric, memUnit);
   const unit = unitOf(metric, memUnit);
   const word = metric === "cpu" ? "CPU" : "memory";
@@ -2045,10 +2042,12 @@ function UsageStrip({ nodes, rows, metric, memUnit, filter, setFilter }) {
         </div>
       </div>
       <div className="usage-bar" role="img"
-        aria-label={`${f(s.used)} ${unit} in use, ${f(idle)} reserved but idle, ${f(free)} free`}>
+        aria-label={`${f(s.used)} ${unit} in use, ${f(idle)} reserved but idle, ${other > 0 ? `${f(other)} held by other pods, ` : ""}${f(free)} free`}>
         <i className="is-used" style={{ flex: `${s.used} 0 0` }} title={`In use: ${f(s.used)} ${unit}${share(s.used)}`} />
         <i className="is-idle" style={{ flex: `${idle} 0 0` }}
           title={`Reserved but idle: ${f(idle)} ${unit}${share(idle)}. Requested, not used; reclaimable.`} />
+        {other > 0 && <i className="is-other" style={{ flex: `${other} 0 0` }}
+          title={`Other pods: ${f(other)} ${unit}${share(other)}. Hidden by the query, or no usage reported yet.`} />}
         <i className="is-free" style={{ flex: `${free} 0 0` }} title={`Free: ${f(free)} ${unit}${share(free)}. Neither in use nor reserved.`} />
       </div>
       <div className="usage-row">

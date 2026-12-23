@@ -153,7 +153,7 @@ def test_export_writes_usage_for_every_context(site, path):
     usage = read(site / 'data' / path / 'usage.json')
 
     # Then
-    assert usage['available'] is True and usage['pods'] and usage['nodes']
+    assert usage['available'] is True and usage['pods']
 
 
 def test_export_lists_presets_with_their_form(site):
