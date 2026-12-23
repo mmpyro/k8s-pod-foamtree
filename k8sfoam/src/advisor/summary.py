@@ -170,7 +170,9 @@ def _pending(pending: dict, names: _Names) -> dict:
         reasons.update(slugs)
         by_ns[pod['namespace']].update(slugs)
     count = Counter(p['namespace'] for p in pending['pending'])
-    return {'unschedulable': len(pending['pending']), 'wouldFit': len(pending['placements']),
+    evicting = sum(bool(p['evicts']) for p in pending['placements'])
+    return {'unschedulable': len(pending['pending']), 'wouldFit': len(pending['placements']) - evicting,
+            'wouldFitByEvictingLowerPriority': evicting,
             'gated': len(pending['gated']), 'podsByReason': dict(sorted(reasons.items())),
             'namespaces': [{'namespace': names('ns', ns), 'pods': c, 'podsByReason': dict(sorted(by_ns[ns].items()))}
                            for ns, c in _top(count)]}

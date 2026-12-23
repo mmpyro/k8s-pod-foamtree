@@ -38,6 +38,8 @@ FIT_PRESETS: List[dict] = [
      'spec': {'cpu': '500m', 'memory': '1Gi'}},
     {'id': 'batch-job', 'label': 'Big batch job',
      'spec': {'cpu': '6', 'memory': '24Gi'}},
+    {'id': 'critical-job', 'label': 'High-priority big job',
+     'spec': {'cpu': '6', 'memory': '24Gi', 'priority': 1000000}},
     {'id': 'in-memory-cache', 'label': 'In-memory cache',
      'spec': {'cpu': '2', 'memory': '48Gi'}},
     {'id': 'gpu-inference', 'label': 'GPU inference',
@@ -80,6 +82,7 @@ def preset_form(spec: dict) -> dict:
         'nodeSelector': ', '.join(f'{k}={v}' for k, v in (spec.get('nodeSelector') or {}).items()),
         'nodeAffinity': ', '.join(_requirement_text(r) for r in terms[0]['matchExpressions']) if terms else '',
         'tolerations': ', '.join(_toleration_text(t) for t in spec.get('tolerations') or []),
+        'priority': str(spec.get('priority', '')),
     }
 
 
@@ -120,14 +123,15 @@ def export_data(data_dir: Path, seed: int = DEFAULT_SEED) -> None:
         for node in nodes:
             _write(out / 'drain' / f'{node.name}.json', simulate_drain(node.name, nodes, pods, pdbs))
         _write(out / 'consolidation.json', simulate_consolidation(nodes, pods, pdbs))
-        _write(out / 'pending.json', simulate_pending(nodes, pods))
+        _write(out / 'pending.json', simulate_pending(nodes, pods, pdbs=pdbs))
         for preset in FIT_PRESETS:
-            _write(out / 'fit' / f"{preset['id']}.json", simulate_fit(parse_pod_spec(preset['spec']), nodes, pods))
+            _write(out / 'fit' / f"{preset['id']}.json",
+                   simulate_fit(parse_pod_spec(preset['spec']), nodes, pods, pdbs=pdbs))
         workloads = {(p.namespace, p.owner_kind, p.owner_name) for p in pods
                      if p.owner_kind and p.owner_name and p.owner_kind not in DRAIN_SKIPPED_OWNERS}
         for namespace, kind, name in sorted(workloads):
             _write(out / 'replicas' / namespace / kind / f'{name}.json',
-                   simulate_replicas(namespace, kind, name, MAX_REPLICAS, nodes, pods))
+                   simulate_replicas(namespace, kind, name, MAX_REPLICAS, nodes, pods, pdbs))
 
 
 def export_site(out_dir: Path, seed: int = DEFAULT_SEED, frontend_dir: Path = FRONTEND_DIR) -> None:

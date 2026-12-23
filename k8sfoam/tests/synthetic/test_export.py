@@ -56,7 +56,7 @@ def test_preset_form_writes_the_fit_modal_syntax():
     # Then
     assert form == {'cpu': '4', 'memory': '16Gi', 'extended': 'nvidia.com/gpu=1', 'nodeSelector': 'zone=a',
                     'nodeAffinity': 'zone in (a,b), !spot, cores gt 4',
-                    'tolerations': 'gpu:NoSchedule, dedicated=ml, *'}
+                    'tolerations': 'gpu:NoSchedule, dedicated=ml, *', 'priority': ''}
 
 
 def test_static_index_switches_the_bundle_to_static_mode(frontend):
@@ -151,7 +151,16 @@ def test_export_lists_presets_with_their_form(site):
     # Then
     assert [p['id'] for p in presets] == [p['id'] for p in FIT_PRESETS]
     assert presets[0]['form'] == {'cpu': '500m', 'memory': '1Gi', 'extended': '', 'nodeSelector': '',
-                                  'nodeAffinity': '', 'tolerations': ''}
+                                  'nodeAffinity': '', 'tolerations': '', 'priority': ''}
+
+
+def test_export_shows_a_preset_that_fits_only_by_evicting(site):
+    # Given / When
+    result = read(site / 'data' / 'demo-shop' / 'fit' / 'critical-job.json')
+
+    # Then
+    assert result['fits'] == 0
+    assert result['preemption']['evicts'] and result['pdbsChecked'] is True
 
 
 def test_export_replaces_stale_data(frontend, tmp_path):

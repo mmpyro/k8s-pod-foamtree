@@ -141,6 +141,30 @@ def test_simulate_fit_returns_per_node_verdicts(k8s_client, test_client):
     assert verdicts['b']['reasons'][0]['message'] == 'Insufficient CPU: requires 2000m, available 1000m'
 
 
+@pytest.mark.parametrize('budgets, checked', [([], True), (None, False)])
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulators_preempt_with_or_without_readable_budgets(k8s_client, budgets, checked, test_client):
+    # Given: web holds 1 of the 4 CPUs of node a, the only node big enough
+    cluster = simulation_cluster()
+    waiting = PodResources('urgent', None, 4000, 0, [], [], 'default', priority=10, owner_kind='Job', owner_name='urgent')
+    cluster.get_pod_resources.return_value = [*cluster.get_pod_resources.return_value, waiting]
+    cluster.get_disruption_budgets.return_value = budgets
+    k8s_client.return_value = cluster
+
+    # When
+    fit = test_client.post('/simulate/fit', json={'cpu': '4', 'priority': 10})
+    pending = test_client.post('/simulate/pending')
+    replicas = test_client.get('/simulate/replicas/default/Job/urgent?count=1')
+
+    # Then
+    evicts = [{'namespace': '', 'pod': 'web', 'priority': 0, 'violatesPdb': False if checked else None}]
+    assert fit.json['preemption'] == {'node': 'a', 'hypothetical': False, 'evicts': evicts}
+    assert pending.json['placements'][0]['evicts'] == evicts
+    assert replicas.json['evicts'] == [evicts]
+    assert {r.json['pdbsChecked'] for r in (fit, pending, replicas)} == {checked}
+    assert (pending.json['fits'], replicas.json['fits']) == (False, False)
+
+
 @patch('k8sfoam.src.app.K8sClient')
 def test_simulate_fit_checks_extended_resources(k8s_client, test_client):
     # Given
@@ -184,7 +208,9 @@ def affinity_body(*expressions):
     return {'cpu': '1', 'nodeAffinity': [{'matchExpressions': list(expressions)}]}
 
 
-@pytest.mark.parametrize('body', [{'cpu': 'lots'}, {'cpu': '1', 'nodeSelector': ['zone=a']},
+@pytest.mark.parametrize('body', [{'cpu': '1', 'priority': '5'}, {'cpu': '1', 'priority': True},
+                                  {'cpu': '1', 'priority': 1.5}, {'cpu': '1', 'priority': 2 ** 31},
+                                  {'cpu': 'lots'}, {'cpu': '1', 'nodeSelector': ['zone=a']},
                                   {'cpu': '1', 'tolerations': 'all'}, ['cpu'],
                                   {'cpu': '1', 'extended': {'pods': '1'}}, {'cpu': '1', 'extended': {'cpu': '1'}},
                                   {'cpu': '1', 'extended': {'nvidia.com/gpu': 'many'}}, {'extended': ['gpu']},

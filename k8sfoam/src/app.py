@@ -132,6 +132,15 @@ def parse_quantities(body: dict) -> tuple:
     return cpu, memory, {k: v for k, v in extended.items() if v}
 
 
+def parse_priority(value) -> int:
+    """`priority` of the fit form, an int32 like spec.priority; unset means 0. Raises ValueError."""
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or not -2 ** 31 <= value < 2 ** 31:
+        raise ValueError(f'priority must be an integer from {-2 ** 31} to {2 ** 31 - 1}, got {value!r}')
+    return value
+
+
 def parse_pod_spec(body) -> PodResources:
     """Hypothetical pod from the fit form. Raises ValueError on a malformed field."""
     if not isinstance(body, dict):
@@ -146,7 +155,8 @@ def parse_pod_spec(body) -> PodResources:
     cpu, memory, extended = parse_quantities(body)
     tolerations = [{k: t.get(k) for k in ('key', 'operator', 'value', 'effect')} for t in tolerations]
     return PodResources('hypothetical', None, cpu, memory, [], [], extended=extended,
-                        node_selector=node_selector, tolerations=tolerations, node_affinity=node_affinity)
+                        node_selector=node_selector, tolerations=tolerations, node_affinity=node_affinity,
+                        priority=parse_priority(body.get('priority')))
 
 
 TAINT_EFFECTS = ('NoSchedule', 'PreferNoSchedule', 'NoExecute')
@@ -434,7 +444,7 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             try:
                 k8s_client = cluster(request.args.get('context'))
                 return jsonify(simulate_fit(pod, k8s_client.get_node_resources(), k8s_client.get_pod_resources(),
-                                            extra))
+                                            extra, k8s_client.get_disruption_budgets()))
             except UnknownTemplate as ex:
                 return str(ex), 400
             except Exception as ex:
@@ -467,7 +477,8 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
                 return str(ex), 400
             try:
                 k8s_client = cluster(request.args.get('context'))
-                return jsonify(simulate_pending(k8s_client.get_node_resources(), k8s_client.get_pod_resources(), extra))
+                return jsonify(simulate_pending(k8s_client.get_node_resources(), k8s_client.get_pod_resources(), extra,
+                                                k8s_client.get_disruption_budgets()))
             except UnknownTemplate as ex:
                 return str(ex), 400
             except Exception as ex:
@@ -494,7 +505,8 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             try:
                 k8s_client = cluster(request.args.get('context'))
                 result = simulate_replicas(namespace, kind, name, count,
-                                           k8s_client.get_node_resources(), k8s_client.get_pod_resources())
+                                           k8s_client.get_node_resources(), k8s_client.get_pod_resources(),
+                                           k8s_client.get_disruption_budgets())
             except Exception as ex:
                 return str(ex), 500
             if result is None:
@@ -538,8 +550,9 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
             combined = FoamTreeMapper(nodes, pods, price_book).combined()
             pending = consolidation = None
             if scope is None:  # cluster-wide facts; a scoped summary leaves them out anyway
-                pending = simulate_pending(nodes, pods)
-                consolidation = simulate_consolidation(nodes, pods, k8s_client.get_disruption_budgets())
+                pdbs = k8s_client.get_disruption_budgets()
+                pending = simulate_pending(nodes, pods, pdbs=pdbs)
+                consolidation = simulate_consolidation(nodes, pods, pdbs)
             return build_summary(combined, redact, pending, consolidation, mentioned, scope)
 
         def advisor_messages(context: Optional[str], redact: bool, scope: Optional[List[str]]) -> Tuple[list, dict]:
