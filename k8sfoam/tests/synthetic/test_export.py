@@ -1,5 +1,6 @@
 import json
 import pytest
+import re
 from k8sfoam.src.common.scheduler import MAX_REPLICAS
 from k8sfoam.src.synthetic.export import (BUNDLE_TAG, FIT_PRESETS, STATIC_CONFIG, context_path, export_site,
                                           preset_form, static_index)
@@ -108,6 +109,13 @@ def test_export_precomputes_every_drain_preset_and_consolidation(site, path):
     # Then
     for node in resources['nodes']:
         assert read(data / 'drain' / f"{node['name']}.json")['node'] == node['name']
+    groups = {(by, value) for n in resources['nodes'] for by, value in n['topology'].items() if value}
+    assert groups
+    for by, value in groups:
+        # The frontend asks for the raw label value, so it must be a plain file name.
+        assert re.fullmatch(r'[A-Za-z0-9._-]+', value)
+        outage = read(data / 'outage' / by / f'{value}.json')
+        assert outage['nodes'] == sorted(n['name'] for n in resources['nodes'] if n['topology'][by] == value)
     for preset in FIT_PRESETS:
         assert read(data / 'fit' / f"{preset['id']}.json")['total'] == len(resources['nodes'])
     consolidation = read(data / 'consolidation.json')
