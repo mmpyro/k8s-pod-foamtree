@@ -14,6 +14,7 @@ import "./cost.jsx";
 import "./workload.jsx";
 import "./podcost.js";
 import "./savings.js";
+import "./rightsizing.js";
 import "./simulate.jsx";
 import "./topology.jsx";
 import "./query.jsx";

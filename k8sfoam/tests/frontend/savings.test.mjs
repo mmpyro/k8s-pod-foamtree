@@ -17,11 +17,11 @@ test("a removed node saves its full monthly price, not its idle share", () => {
 test("unpriced nodes and nodes the UI does not know are counted, not summed as $0", () => {
   const s = planSavings(["a", "c", "gone"], NODES, costOf);
   assert.deepEqual(s, { monthly: 100, priced: 1, unpriced: 2, spot: 0 });
-  assert.match(savingsNote(s), /2 planned nodes have no price and would save more/);
+  assert.match(savingsNote(s), /2 planned nodes without a price not counted/);
 });
 
 test("the note names spot nodes, and says nothing for an empty plan", () => {
   assert.match(savingsNote(planSavings(["b"], NODES, costOf)), /^On-demand list prices\. 1 planned node on spot.*billed lower/);
   assert.equal(savingsNote(planSavings([], NODES, costOf)), "");
-  assert.equal(savingsNote(planSavings(["c"], NODES, costOf)), "1 planned node has no price, so the saving is unknown.");
+  assert.equal(savingsNote(planSavings(["c"], NODES, costOf)), "1 planned node without a price: the saving is unknown.");
 });

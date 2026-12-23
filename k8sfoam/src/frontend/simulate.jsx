@@ -11,6 +11,9 @@ const { isBytes } = window.k8sResources;
 const { priorityLabel, parsePriorityField, evictedNames, displacedPods } = window.k8sPriority;
 const { nodeCost, fmtUsd } = window.k8sCost;
 const { planSavings, savingsNote } = window.k8sSavings;
+const {
+  REPRESENTATIVE_SECONDS, fmtWatched, planChange, extraSavings, headline, groupWorkloads, briefly,
+} = window.k8sRightsizing;
 
 // Ordered the way the backend's filter evaluates them.
 const REASONS = {
@@ -413,6 +416,12 @@ function pendingSimulation(result) {
     verdicts,
     hypothetical: hypotheticalNodes(result, result.placements),
   };
+}
+
+// The consolidation plan with the suggested requests in place, outlined the same way.
+function rightsizingSimulation(result) {
+  const sim = consolidationSimulation(result.after);
+  return { ...sim, kind: "rightsizing", summary: `with the suggested requests, ${sim.summary}` };
 }
 
 // Removed nodes read "drained", the ones taking their pods "ok", blocked ones
@@ -1118,6 +1127,166 @@ function ConsolidationModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose
   );
 }
 
+/* ─────────── What if requests matched usage? ─────────── */
+
+const DEFAULT_MARGIN = 20;
+
+// "2.00 → 0.35": the request per pod today and the suggested one.
+function RequestChange({ from, to, fmt, unit }) {
+  const tone = to > from ? "sim-change-up" : to < from ? "sim-change-down" : "";
+  return (
+    <div className="pod-row-stat" title={`Request per pod: ${fmt(from)} ${unit} today, ${fmt(to)} ${unit} suggested`}>
+      <span className="pod-row-num">{fmt(from)} → <span className={tone}>{fmt(to)}</span></span>
+      <span className="pod-row-unit">{unit}</span>
+    </div>
+  );
+}
+
+function WorkloadLine({ w, tone, memUnit, fmtMem }) {
+  const cores = v => (v / 1000).toFixed(2);
+  const mem = v => fmtMem(kbToMib(v), memUnit);
+  return (
+    <div className={`pod-row sim-row sim-row-${tone} sim-row-change`}>
+      <div className="pod-row-name">
+        <code title={`${w.namespace}/${w.name}`}>{w.namespace}/{w.name}</code>
+        <div className="sim-reasons">
+          <span className="sim-muted">{w.kind || "naked pod"} · {plural(w.pods, "pod")}</span>
+          <span className="sim-muted">
+            {w.peak
+              ? `peak ${cores(w.peak.cpu)} cores, ${mem(w.peak.memory)} ${memUnit} · watched ${fmtWatched(w.window.watchedSeconds)}, ` +
+                plural(w.window.samples, "sample")
+              : "no usage sample yet"}
+          </span>
+        </div>
+      </div>
+      <RequestChange from={w.current.cpu} to={w.suggested.cpu} fmt={cores} unit="cores" />
+      <RequestChange from={w.current.memory} to={w.suggested.memory} fmt={mem} unit={memUnit} />
+    </div>
+  );
+}
+
+function RightsizingResult({ r, nodes, memUnit, fmtMem }) {
+  const change = planChange(r);
+  const extra = extraSavings(change, names => planSavings(names, nodes, nodeCost));
+  const groups = groupWorkloads(r.workloads);
+  const brief = briefly(r.workloads);
+  const priceOf = nodePricer(nodes);
+  const verdicts = new Map(r.after.nodes.map(v => [v.node, v]));
+  const nodeGroup = (title, names, tone) => names.length > 0 && (
+    <div className="sim-group">
+      <div className="ov-section-title">{title} · {names.length}</div>
+      <div className="pod-rows">
+        {names.map(n => <NodeLine key={n} v={verdicts.get(n)} tone={tone} priceOf={priceOf} memUnit={memUnit} fmtMem={fmtMem} />)}
+      </div>
+    </div>
+  );
+  const workloadGroup = (title, list, tone) => list.length > 0 && (
+    <div className="sim-group">
+      <div className="ov-section-title">{title} · {list.length}</div>
+      <div className="pod-rows">
+        {list.map(w => (
+          <WorkloadLine key={`${w.namespace}/${w.kind}/${w.name}`} w={w} tone={tone} memUnit={memUnit} fmtMem={fmtMem} />
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <>
+      <div className="sim-summary sim-summary-neutral">{headline(r, extra, fmtUsd)}</div>
+      <div className="sim-note">
+        Usage watched for {fmtWatched(r.window.watchedSeconds)}, {plural(r.window.samples, "sample")}.
+        {" "}Today {plural(r.before.plan.length, "node")} of {r.before.total} can go, with the suggested requests {r.after.plan.length}.
+        {" "}{savingsNote(extra)}
+      </div>
+      {brief > 0 && (
+        <div className="sim-summary sim-summary-warn" role="alert">
+          {r.window.watchedSeconds < REPRESENTATIVE_SECONDS
+            ? "Watched for less than 24 hours: these peaks are not representative yet. Busier hours, nightly jobs and weekly peaks are " +
+              "missing. Keep this tab open so sampling goes on."
+            : `${plural(brief, "workload")} watched for less than 24 hours: their peaks are not representative yet.`}
+        </div>
+      )}
+      {r.overcommittedNodes.length > 0 && (
+        <div className="sim-summary sim-summary-warn">
+          With the raised requests {plural(r.overcommittedNodes.length, "node")} could not hold all the pods running there
+          today ({r.overcommittedNodes.join(", ")}). Some would have to move, which the plan does not count.
+        </div>
+      )}
+      {r.after.pdbsChecked === false && <div className="sim-note">{PDB_UNCHECKED}</div>}
+
+      {nodeGroup("Removable only with the suggested requests", change.gained, "ok")}
+      {nodeGroup("In today's plan, but not with the suggested requests", change.lost, "warn")}
+      {workloadGroup("Uses more than it requests, raise", groups.raise, "warn")}
+      {workloadGroup("Requests more than its peak needs, lower", groups.lower, "ok")}
+      {workloadGroup("Already matches", groups.same, "ok")}
+      {workloadGroup("No sample, counted with its current requests", groups.unsampled, "fail")}
+      <div className="sim-caveat">
+        Suggested = peak of the busiest pod + {r.margin} %, per pod. A what-if from sampled usage, not a recommendation to apply
+        as is: spikes between two samples are missed, and a memory request that is too low gets pods evicted. Extended
+        resources stay as they are.
+      </div>
+      <SimCaveat />
+    </>
+  );
+}
+
+// `nodes` are the cluster's, for their prices.
+function RightsizingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
+  const [marginText, setMarginText] = useState(String(DEFAULT_MARGIN));
+  const [margin, setMargin] = useState(String(DEFAULT_MARGIN));
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  const fixed = window.k8sApi.fixedMargin;
+
+  useEffect(() => {
+    let live = true;
+    setResult(null);
+    setError(null);
+    window.k8sApi.rightsizing(ctx, margin)
+      .then(res => {
+        if (!live) return;
+        setResult(res);
+        if (res.available) onSimulation(rightsizingSimulation(res));
+      })
+      .catch(err => live && setError(err.message || String(err)));
+    return () => { live = false; };
+  }, [ctx, margin]);
+
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="overlay-card sim-card" onClick={e => e.stopPropagation()}>
+        <div className="overlay-head">
+          <div>
+            <div className="overlay-title">What if requests matched usage?</div>
+            <div className="overlay-sub">Set each workload's requests to its peak usage plus a margin, then plan the scale-down again</div>
+          </div>
+          <button className="icon-btn" onClick={onClose}><CloseIcon /></button>
+        </div>
+
+        <form className="sim-form" onSubmit={e => { e.preventDefault(); setMargin(marginText.trim()); }}>
+          <label className="sim-field">
+            <span className="ov-label">Margin over the peak (%)</span>
+            <input type="number" min="0" max="500" step="any" required value={marginText} disabled={!!fixed} title={fixed}
+              onChange={e => setMarginText(e.target.value)} />
+          </label>
+          <div className="sim-actions">
+            <button className="btn-primary" type="submit" disabled={!!fixed || (!result && !error)} title={fixed}>Simulate</button>
+          </div>
+        </form>
+
+        <div className="overlay-pods">
+          {error && <div className="sim-summary sim-summary-fail">Right-sizing failed: {error}</div>}
+          {!result && !error && <div className="sim-note">Comparing requests with peak usage…</div>}
+          {result && !result.available && (
+            <div className="sim-summary sim-summary-neutral">Right-sizing needs metrics-server: {result.reason}</div>
+          )}
+          {result && result.available && <RightsizingResult r={result} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ─────────── Can I scale this workload? ─────────── */
 
 // Matches the backend's MAX_REPLICAS; the static demo stores runs of this many copies.
@@ -1413,5 +1582,5 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
 window.k8sSimulate = {
   REASONS, reasonLabel, parseSelector, parseTolerations, parseTaints, toExtraNodes, fitSimulation, drainSimulation,
   consolidationSimulation, replicasSimulation, pendingSimulation, scalableWorkload, FitModal, DrainButton, DrainReport,
-  OutageModal, ConsolidationModal, ReplicasModal, PendingModal, CloseIcon,
+  OutageModal, ConsolidationModal, RightsizingModal, ReplicasModal, PendingModal, CloseIcon,
 };

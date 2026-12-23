@@ -18,13 +18,13 @@ const { usageRows, usageTotals } = window.k8sUsage;
 const { DeltaView } = window.k8sDelta;
 const { ScatterView } = window.k8sScatter;
 const {
-  FitModal, DrainButton, DrainReport, OutageModal, ConsolidationModal, ReplicasModal, PendingModal, drainSimulation,
+  FitModal, DrainButton, DrainReport, OutageModal, ConsolidationModal, RightsizingModal, ReplicasModal, PendingModal, drainSimulation,
   scalableWorkload,
 } = window.k8sSimulate;
 const { AdvisorModal, AssistantModal } = window.k8sAdvisor;
 
 const SIM_KINDS = {
-  fit: "Fit simulation", drain: "Drain simulation", outage: "Outage simulation", consolidation: "Consolidation", replicas: "Replica simulation",
+  fit: "Fit simulation", drain: "Drain simulation", outage: "Outage simulation", consolidation: "Consolidation", rightsizing: "Right-sizing", replicas: "Replica simulation",
   pending: "Pending pods",
 };
 const { readHash, writeHash } = window.k8sUrlState;
@@ -263,6 +263,7 @@ function App() {
   // Topology group whose loss is simulated, { by, value, mode }; null while closed.
   const [outageGroup, setOutageGroup] = useState(null);
   const [consolidationOpen, setConsolidationOpen] = useState(false);
+  const [rightsizingOpen, setRightsizingOpen] = useState(false);
   const [replicasOpen, setReplicasOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   // AI advisor: {enabled, model} from the server, null until known or when it fails.
@@ -715,6 +716,7 @@ function App() {
       setFitOpen(false);
       setOutageGroup(null);
       setConsolidationOpen(false);
+      setRightsizingOpen(false);
       setReplicasOpen(false);
       setPendingOpen(false);
       setAdvisorOpen(false);
@@ -1004,6 +1006,7 @@ function App() {
           canExport={nodes.length > 0}
           onFit={() => setFitOpen(true)}
           onConsolidation={() => setConsolidationOpen(true)}
+          onRightsizing={() => setRightsizingOpen(true)}
           onReplicas={() => setReplicasOpen(true)}
           pendingPods={snapshot ? 0 : pendingPods}
           onPending={() => setPendingOpen(true)}
@@ -1015,7 +1018,7 @@ function App() {
           <div className={`sim-strip ${sim.ok ? "sim-strip-ok" : "sim-strip-fail"}`}>
             <span className="sim-strip-kind">{SIM_KINDS[sim.kind]}</span>
             <span>{sim.summary}</span>
-            {sim.kind === "consolidation" ? (
+            {sim.kind === "consolidation" || sim.kind === "rightsizing" ? (
               <span className="sim-strip-legend">
                 <span className="sim-badge sim-badge-drained" title="Removed by the plan">drained</span>
                 <span className="sim-badge sim-badge-ok" title="Takes the removed nodes' pods">fits</span>
@@ -1118,6 +1121,11 @@ function App() {
       {consolidationOpen && (
         <ConsolidationModal ctx={ctxName} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem}
           onSimulation={setSim} onClose={() => setConsolidationOpen(false)} />
+      )}
+
+      {rightsizingOpen && (
+        <RightsizingModal ctx={ctxName} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem}
+          onSimulation={setSim} onClose={() => setRightsizingOpen(false)} />
       )}
 
       {replicasOpen && workloadStats && workloadStats.scalable && (
@@ -1711,7 +1719,7 @@ function ResourceMenu({ metrics, metric, setMetric, totals, memUnit }) {
 function Header({
   metric, nodes, view, setView, totals, query, setQuery, match, memUnit, contexts, contextIdx, snapshot,
   onMenu, onRefresh, refreshing, liveStatus, workload, onClearWorkload, onExport, canExport,
-  onFit, onConsolidation, onReplicas, pendingPods, onPending,
+  onFit, onConsolidation, onRightsizing, onReplicas, pendingPods, onPending,
 }) {
   const [hintOpen, setHintOpen] = useState(false);
   const cpuPct = totals.cpuUsed / (totals.cpuCap || 1);
@@ -1826,6 +1834,15 @@ function Header({
             <rect x="1.5" y="3.5" width="6" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
             <rect x="9.5" y="3.5" width="5" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.2 1.6" />
             <path d="M11 8 H5.5 M7.2 6.3 L5.5 8 L7.2 9.7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button className="icon-btn" onClick={onRightsizing} disabled={!canExport || !!snapshot}
+          title={snapshot ? liveOnly : "What if requests matched usage?"} aria-label="What if requests matched usage?">
+          {/* A dashed request box shrinking to the solid usage inside — "right-size". */}
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+            <rect x="2" y="2" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.4 1.6" />
+            <rect x="2" y="8" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M12 4 L8.8 7.2 M8.8 4.8 V7.2 H11.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
         <ExportMenu is3d={is3d} canExport={canExport} snapshot={!!snapshot} onExport={onExport} />

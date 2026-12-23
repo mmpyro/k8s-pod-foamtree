@@ -3,7 +3,8 @@
 The sidebar's **Cost** panel shows what the cluster's nodes cost per month at **on-demand list price**. It also shows
 how much of that pays for idle capacity. The focus overlay of a node shows the same for that node. With **Group by**
 on, the **Topology** panel adds each group's monthly cost. The
-[consolidation finder](simulators.md#which-nodes-could-be-removed) says what removing nodes would save.
+[consolidation finder](simulators.md#which-nodes-could-be-removed) says what removing nodes would save, and
+[right-sizing](simulators.md#what-if-requests-matched-usage) what better requests would add to that.
 
 Pricing never breaks the dashboard. If a price is missing, k8sfoams leaves that node out of the total, and the panel
 shows a warning row instead. Everything else works as before.

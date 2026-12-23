@@ -59,6 +59,10 @@ const serverApi = {
   ).then(readJson),
   pending: (ctx, extraNodes = []) => postJson(`/simulate/pending${contextParam(ctx)}`, { extraNodes }),
   consolidation: ctx => apiFetch(`/simulate/consolidation${contextParam(ctx)}`).then(readJson),
+  // `margin` is the percent added on top of each workload's peak usage.
+  rightsizing: (ctx, margin) => apiFetch(
+    `/simulate/rightsizing?margin=${encodeURIComponent(margin)}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
+  ).then(readJson),
   replicas: (ctx, workload, count) => apiFetch(
     `/simulate/replicas/${workloadPath(workload)}?count=${count}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
   ).then(readJson),
@@ -104,6 +108,8 @@ const serverApi = {
 const CUSTOM_FIT = "The demo only has answers for the presets. To try any pod, run k8sfoams --synthetic locally.";
 // Shown when a simulation asks for nodes the cluster does not have.
 const EXTRA_NODES = "The demo has no answers with hypothetical nodes. To add nodes, run k8sfoams --synthetic locally.";
+// The demo stores one right-sizing answer per cluster, at the default margin.
+const FIXED_MARGIN = "The demo only has the answer for a 20 % margin. To try another, run k8sfoams --synthetic locally.";
 const ADVISOR_OFF = "The demo has no AI advisor. Run k8sfoams with OPENAI_API_KEY set to try it.";
 const withoutExtra = (extraNodes, answer) => ((extraNodes || []).length
   ? Promise.reject(new Error(EXTRA_NODES)) : answer());
@@ -126,6 +132,7 @@ function staticApi(base) {
   return {
     isStatic: true,
     noExtraNodes: EXTRA_NODES,
+    fixedMargin: FIXED_MARGIN,
     contexts: () => contexts().then(all => all.map(({ context, active }) => ({ context, active }))),
     resources: ctx => file(ctx, "resources.json"),
     usage: ctx => file(ctx, "usage.json"),
@@ -138,6 +145,7 @@ function staticApi(base) {
       `No node with ${by} ${value}`),
     pending: (ctx, extraNodes) => withoutExtra(extraNodes, () => file(ctx, "pending.json")),
     consolidation: ctx => file(ctx, "consolidation.json"),
+    rightsizing: (ctx, margin) => (Number(margin) === 20 ? file(ctx, "rightsizing.json") : Promise.reject(new Error(FIXED_MARGIN))),
     replicas: (ctx, workload, count) => file(ctx, `replicas/${workloadPath(workload)}.json`,
       `Workload ${workload.namespace}/${workload.kind}/${workload.name} not found`)
       .then(result => window.k8sPriority.firstReplicas(result, count)),

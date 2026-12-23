@@ -1470,6 +1470,7 @@ button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger)
   color: var(--warn);
 }
 .sim-group + .sim-group, .sim-note + .sim-group { margin-top: 16px; }
+.sim-note + .sim-group, .sim-summary-warn + .sim-group { margin-top: 12px; }
 .sim-skipped { display: flex; flex-direction: column; gap: 4px; }
 .sim-report-head { display: flex; align-items: baseline; justify-content: space-between; }
 .sim-link { font-size: 11px; color: var(--text-dim); background: none; border: 0; cursor: pointer; }
@@ -1483,6 +1484,10 @@ button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger)
 .sim-reasons-warn { color: var(--warn); }
 .sim-row-click { cursor: pointer; }
 .sim-row-cost { grid-template-columns: 1fr 80px 90px 100px; }
+.sim-row-change { grid-template-columns: 1fr 150px 160px; }
+.sim-change-up { color: var(--warn); }
+.sim-change-down { color: var(--ok); }
+.sim-summary-warn { color: var(--warn); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); margin-top: 10px; }
 .sim-step {
   font-size: 9.5px;
   min-width: 16px;

@@ -25,8 +25,8 @@ function savingsNote(s) {
   if (s.priced) parts.push("On-demand list prices.");
   if (s.spot) parts.push(`${nodes(s.spot)} on spot counted at on-demand price; spot is billed lower.`);
   if (s.unpriced) {
-    parts.push(`${nodes(s.unpriced)} ${s.unpriced === 1 ? "has" : "have"} no price` +
-      (s.priced ? " and would save more on top." : ", so the saving is unknown."));
+    parts.push(`${nodes(s.unpriced)} without a price` +
+      (s.priced ? " not counted." : ": the saving is unknown."));
   }
   return parts.join(" ");
 }

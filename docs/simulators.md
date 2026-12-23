@@ -127,6 +127,47 @@ and so are the three `catalog-db` nodes held by its PodDisruptionBudget (one of 
 
 [Try it on demo-shop](demo/index.html){ .k8s-try target=_blank } (click the two-node button in the header).
 
+## What if requests matched usage?
+
+Click the button with the small box inside a dashed one, next to the two-node button. This what-if sets the requests of
+every workload to its peak usage plus a margin. Then it plans the scale-down again. The headline compares the two
+plans, e.g. *Right-size 12 workloads, remove 2 more nodes, save $560/mo more*. It needs
+[metrics-server](usage.md#requirements).
+
+**Peaks.** metrics-server only knows the current usage. So k8sfoams samples it every 30 seconds while the server runs
+and keeps the highest CPU and memory value of each workload. The peak is that of the busiest pod. A replaced pod does
+not lose the history of its workload.
+
+- Sampling starts with the first request for a context. It stops after 15 minutes without requests, like the
+  [watch cache](concepts.md#listing-the-cluster). An open tab in Live mode counts as a request.
+- The peaks are in memory only. **A restart of k8sfoams loses them.**
+- A workload that has had no pod for an hour is forgotten.
+- With `--no-watch`, each sample also lists the pods of the cluster.
+
+The dialog always says how long usage was watched and how many samples there are, for the cluster and for each
+workload. Pauses, such as a sleeping laptop, do not count as watched. Under 24 hours, a warning says that the peaks are
+not representative yet.
+
+**Suggested requests.** The suggestion is the peak plus a margin, 20 % by default. It is never below 10m CPU and 16 MiB,
+or below what an init container requests.
+
+- A suggestion can be **higher** than the request. A workload that uses more than it requests is raised in the
+  simulation. Without that, the plan would promise room that is not there. So the plan can also get smaller.
+- A workload without a sample keeps its requests. The dialog lists these workloads.
+- Extended resources, such as GPUs, stay as they are.
+- If raised requests no longer fit on a node with the pods it runs today, a warning names the node.
+
+The result lists the nodes that only the new plan removes, the nodes that only today's plan removes, and every workload
+with its request per pod before and after. The savings follow the same rules as in the
+[consolidation finder](#which-nodes-could-be-removed).
+
+!!! warning "A what-if, not a recommendation"
+    k8sfoams changes nothing. Sampling misses spikes between two samples. A memory request that is too low gets pods
+    evicted. Check each workload before you change its requests.
+
+!!! note "In the demo"
+    The demo has one generated sample per cluster and only the 20 % margin. Run `k8sfoams --synthetic` to try others.
+
 ## Can I scale this workload?
 
 This simulator starts from a real pod, so you do not type a pod shape into *Can I fit this pod?*. Click a pod to pin
