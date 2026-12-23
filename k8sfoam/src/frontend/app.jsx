@@ -9,6 +9,7 @@ const { findingInfo, FINDING_ORDER, PodAuditBadge } = window.k8sPodAudit;
 const { QOS_INFO, QOS_ORDER, NEUTRAL_HUE } = window.k8sQos;
 const { GROUP_MODES, groupMode, groupNodes } = window.k8sTopology;
 const { nodeCost, fmtUsd } = window.k8sCost;
+const { costBreakdown } = window.k8sPodCost;
 const {
   isBytes, isDevice, resourceMeta, nodeCap, nodeUsed, detectResources, fmtMem, fmtValue, unitOf, fragmentation,
   metricValue, podUsage, USAGE_BANDS,
@@ -625,6 +626,8 @@ function App() {
     }
     return c;
   }, [nodes]);
+  // The same money per namespace and workload; null when no node has a price.
+  const breakdown = useMemo(() => costBreakdown(nodes), [nodes]);
 
   // Live updates. The browser reconnects a dropped stream by itself; it gives
   // up (CLOSED) only when the server refuses it, e.g. a 404 under --no-watch.
@@ -937,7 +940,7 @@ function App() {
         groupBy={groupBy} setGroupBy={setGroupBy}
         topology={topology}
         query={query} setQuery={setQuery}
-        cost={cost} pricing={pricing}
+        cost={cost} pricing={pricing} breakdown={breakdown} pendingPods={snapshot ? snapshot.pendingPods : pendingPods}
         advisor={advisor} advice={ctxAdvice} onAdvisor={openAdvisor} onAssistant={() => setAssistantOpen(true)}
         error={error}
       />
@@ -1165,7 +1168,7 @@ function Sidebar({
   open, onToggle, view, setView, zoom, setZoom, metric, setMetric, metrics, totals, memUnit, setMemUnit,
   refreshInterval, setRefreshInterval, liveMode, setLiveMode, liveStatus,
   contexts, contextIdx, setContextIdx, doRefresh, refreshing, lastRefresh, nodeCount, health,
-  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, query, setQuery, cost, pricing,
+  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, query, setQuery, cost, pricing, breakdown, pendingPods,
   advisor, advice, onAdvisor, onAssistant, error, snapshot, diff, baseline, onEndCompare
 }) {
   const is3d = view === "3d";
@@ -1393,6 +1396,8 @@ function Sidebar({
         </div>
       )}
 
+      {breakdown && <CostPanel breakdown={breakdown} pendingPods={pendingPods} query={query} setQuery={setQuery} />}
+
       {/* Capacity per zone / pool, so an imbalance reads without hovering. A
           row toggles its zone:/pool:/… query; the unlabelled group has no
           token to toggle. */}
@@ -1496,6 +1501,60 @@ function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+// Who the monthly cost goes to. A row toggles its ns: / workload: query; idle
+// capacity is its own line and belongs to nobody.
+function CostPanel({ breakdown, pendingPods, query, setQuery }) {
+  const [by, setBy] = useState("namespaces");
+  const rows = breakdown[by];
+  const TOP = 10;
+  const share = v => v / (breakdown.monthly || 1);
+  // Bars are relative to the dearest row; as a share of a big cluster they would all be slivers.
+  const top = (rows[0] && rows[0].monthly) || 1;
+  const unpriced = [
+    breakdown.unpriced > 0 && `${breakdown.unpriced} on nodes without a price`,
+    pendingPods > 0 && `${pendingPods} pending`,
+  ].filter(Boolean);
+  return (
+    <div className="sidebar-section">
+      <div className="section-label">
+        <span>Cost by {by === "namespaces" ? "namespace" : "workload"}</span>
+        <span className="section-value">{rows.length}</span>
+      </div>
+      <div className="seg seg-2">
+        <button className={by === "namespaces" ? "seg-on" : ""} onClick={() => setBy("namespaces")}>Namespace</button>
+        <button className={by === "workloads" ? "seg-on" : ""} onClick={() => setBy("workloads")}>Workload</button>
+      </div>
+      <div className="health-rows">
+        {rows.slice(0, TOP).map(g => {
+          const on = !!g.token && query.trim() === g.token;
+          return (
+            <button key={g.key} className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
+              disabled={!g.token}
+              title={`${g.key || g.label} · ${g.monthly === null ? "no price" : `${fmtUsd(g.monthly, 2)}/mo, ${pct(share(g.monthly))} of the cluster`}`
+                + ` · ${g.pods} pod${g.pods === 1 ? "" : "s"}${g.unpriced > 0 ? `, ${g.unpriced} not priced` : ""}`}
+              onClick={() => setQuery(on ? "" : g.token)}>
+              <span className="health-name">{g.label}</span>
+              <span className="stat-bar cost-share"><span className="stat-bar-fill" style={{ width: `${((g.monthly || 0) / top) * 100}%` }} /></span>
+              <span className="topo-cost">{g.monthly === null ? "—" : fmtUsd(g.monthly)}</span>
+              <span className="health-count">{g.pods}</span>
+            </button>
+          );
+        })}
+        <div className="health-row cost-idle" title="Capacity no pod requests. Not charged to any namespace or workload">
+          <span className="health-name">Idle (unrequested) · {pct(share(breakdown.idle))}</span>
+          <span className="topo-cost">{fmtUsd(breakdown.idle)}</span>
+          <span className="health-count">—</span>
+        </div>
+      </div>
+      {rows.length > TOP && <div className="seg-note">{rows.length - TOP} more not shown</div>}
+      <div className="seg-note">
+        $/mo · pods. Whole cluster, not the current query.
+        {unpriced.length > 0 && ` Pods not priced: ${unpriced.join(", ")}.`}
+      </div>
+    </div>
   );
 }
 

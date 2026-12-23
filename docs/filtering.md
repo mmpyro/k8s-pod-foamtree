@@ -28,6 +28,7 @@ bad token and the reason under it. A half-typed `ns:` never blanks the view.
 | Token | Matches | Notes |
 | --- | --- | --- |
 | `ns:<name>` | pod namespace, exact | case-insensitive (`ns:Kube-System` works) |
+| `workload:<glob>` | pods of a workload, written `namespace/Kind/name` | globs like `node:` (`workload:shop/*`, `workload:*/web`). A pod without an owner goes by its own name, without the generated suffix |
 | `node:<glob>` | node the pod is scheduled on | `*` is the only wildcard. Anchored: the whole name must match. Case-insensitive |
 | `qos:<class>` | [QoS class](qos.md): `Guaranteed`, `Burstable`, `BestEffort` | case-insensitive. Any other value is an error |
 | `priority:<comparison>` | pod priority: `priority:>=1000`, `priority:>0`, `priority:<=0`, `priority:<0`, or `priority:0` for an exact value | whole numbers, negative ones too. A pod without a priority counts as 0. A [snapshot](export.md#comparing-snapshots) from an older version has no priorities, so none of its pods match |
@@ -136,7 +137,7 @@ Without the quotes, the parser reads `web:1` as an unknown filter prefix and rep
 | `priority:>high` | `priority:> needs a whole number` |
 | `has:sidecars` | `unknown has: field — use init-containers` |
 | `capacity:reserved` | `unknown capacity type — use spot or on-demand` |
-| `rack:r1` | `unknown filter — use ns:, node:, qos:, priority:, has:, …` |
+| `rack:r1` | `unknown filter — use ns:, workload:, node:, qos:, priority:, …` |
 | `=frontend` | `label selector needs a key` |
 | `app=` | `label selector needs a value` |
 | `""` | `empty quoted value` |

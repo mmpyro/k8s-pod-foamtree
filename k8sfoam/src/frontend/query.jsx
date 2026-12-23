@@ -3,6 +3,7 @@
 //
 // Whitespace-separated tokens, all ANDed together:
 //   ns:<name>              pod namespace
+//   workload:<glob>        owning workload as namespace/Kind/name (workload.jsx)
 //   node:<glob>            node name, "*" matches any run of characters
 //   qos:<class>            Guaranteed | Burstable | BestEffort (case-insensitive)
 //   priority:<class glob>  PriorityClass name; or priority:>=1000, :>, :<, :<=, :0 on the number
@@ -20,6 +21,8 @@
 // token to be read as literal text ("web:1"). A malformed token is reported in
 // `errors` instead of throwing, so a half-typed query can never blank the view.
 
+const { workloadKey } = window.k8sWorkload;
+
 const QOS_CLASSES = ["guaranteed", "burstable", "besteffort"];
 const HAS_FIELDS = ["init-containers"];
 // Pod finding slugs, owned by podaudit.jsx so the audit panel and the grammar
@@ -35,11 +38,12 @@ const TOPOLOGY_FIELDS = { zone: "zone", region: "region", pool: "nodePool", type
 const CAPACITY_TYPES = ["spot", "on-demand"];
 // Change kinds, owned by snapdiff.js, which marks each pod of a comparison.
 const DIFF_FIELDS = window.k8sSnapDiff.DIFF_KINDS;
-const FILTER_PREFIXES = ["ns", "node", "qos", "priority", "has", "audit", "health", ...Object.keys(TOPOLOGY_FIELDS), "capacity", "diff"];
+const FILTER_PREFIXES = ["ns", "workload", "node", "qos", "priority", "has", "audit", "health", ...Object.keys(TOPOLOGY_FIELDS), "capacity", "diff"];
 
 // Shown by the query bar's hint popover — kept next to the grammar it documents.
 const TOKEN_HINTS = [
   { form: "ns:kube-system", desc: "namespace" },
+  { form: "workload:shop/*/web", desc: "workload glob, namespace/Kind/name" },
   { form: "node:worker-*", desc: "node name glob" },
   { form: "qos:BestEffort", desc: "QoS class" },
   { form: "priority:>=1000", desc: "pod priority (also <, <=, >), or a class: priority:system-*" },
@@ -93,6 +97,7 @@ function globToRegExp(glob) {
 function parseFilter(prefix, value, raw) {
   if (!value) return { error: { token: raw, message: `${prefix}: needs a value` } };
   if (prefix === "ns") return { term: { kind: "ns", value: value.toLowerCase() } };
+  if (prefix === "workload") return { term: { kind: "workload", value, regex: globToRegExp(value) } };
   if (prefix === "node") return { term: { kind: "node", value, regex: globToRegExp(value) } };
   if (TOPOLOGY_FIELDS[prefix]) {
     return { term: { kind: "topology", field: TOPOLOGY_FIELDS[prefix], value, regex: globToRegExp(value) } };
@@ -223,6 +228,7 @@ function termMatchesPod(term, pod, node) {
   const onNode = nodeTerm(term, node);
   if (onNode !== null) return onNode;
   if (term.kind === "ns") return String(pod.namespace || "").toLowerCase() === term.value;
+  if (term.kind === "workload") return term.regex.test(workloadKey(pod));
   if (term.kind === "qos") return String(pod.qos || "").toLowerCase() === term.value;
   if (term.kind === "priority") {
     return term.compare ? window.k8sPriority.comparePriority(pod.priority, term.compare) : term.regex.test(pod.priorityClass || "");

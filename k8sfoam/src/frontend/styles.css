@@ -1126,6 +1126,9 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   width: 32px; text-align: right;
 }
 .topo-cost { width: 56px; color: var(--text-soft); }
+.stat-bar.cost-share { width: 36px; flex-shrink: 0; margin-top: 0; }
+.cost-share ~ .health-count, .cost-idle .health-count { min-width: 20px; text-align: right; }
+.cost-share .stat-bar-fill { display: block; background: var(--accent); }
 
 /* Audit findings on a focus-overlay workload row. */
 .pod-row-findings { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
