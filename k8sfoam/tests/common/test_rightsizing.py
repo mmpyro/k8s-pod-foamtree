@@ -57,6 +57,21 @@ def test_lower_requests_free_another_node():
     assert [p.cpu for p in pods] == [3000, 3000]  # the input is left alone
 
 
+def test_rightsizing_never_counts_on_preemption():
+    # Given: at the suggested size, the high priority pod of a only fits on b by evicting, whatever its priority
+    nodes = [NodeResources('a', 4000, 16 * GI), NodeResources('b', 4000, 16 * GI)]
+    pods = [pod('high-1', 'a', 3500, owner_name='high', priority=1000), pod('low-1', 'b', 3500, owner_name='low')]
+    peaks = {('shop', 'Deployment', name): Peak(2500, GI / 2, WINDOW) for name in ('high', 'low')}
+
+    # When
+    result = run(nodes, pods, peaks)
+
+    # Then
+    assert result['after']['plan'] == result['before']['plan'] == []
+    assert [v['blockers'] for v in result['after']['nodes']] == [[{'slug': 'pending', 'pods': 1}]] * 2
+    assert result == run(nodes, [p._replace(priority=None) for p in pods], peaks)
+
+
 def test_an_overrunning_workload_is_raised_and_can_cost_a_node():
     # Given — removable on paper, but the pods really use 3 cores each
     nodes = [NodeResources('a', 4000, 16 * GI), NodeResources('b', 4000, 16 * GI)]

@@ -289,6 +289,23 @@ def test_cost_report_adds_up_and_never_prices_an_unknown():
     assert cost_report(nodes[1:]) is None
 
 
+@pytest.mark.parametrize('context', [SHOP, ML, PLATFORM])
+def test_priorities_do_not_change_the_cost_report(context):
+    # Given
+    client = create_app(synthetic=SyntheticRegistry(DEFAULT_SEED, 0)).test_client()
+    resources = client.get('/resources', query_string={'context': context}).json
+    ranked = cost_report(to_nodes(resources))
+    assert any(p['priority'] for n in resources['nodes'] for p in n['pods'])
+
+    # When
+    for n in resources['nodes']:
+        for p in n['pods']:
+            p.update(priority=0, priorityClass=None, preemptionPolicy=None)
+
+    # Then
+    assert cost_report(to_nodes(resources)) == ranked is not None
+
+
 @pytest.mark.parametrize('name, owner, key', [
     ('web-66b6c48dd5-x2vpq', {'kind': 'Deployment', 'name': 'web'}, 'ns/Deployment/web'),
     ('web-api-66b6c48dd5-x2vpq', None, 'web-api'),
