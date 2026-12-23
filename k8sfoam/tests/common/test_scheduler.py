@@ -3,8 +3,8 @@ import pytest
 from collections import Counter
 from k8sfoam.src.common.dtos import DisruptionBudget, NodeResources, PodResources
 from k8sfoam.src.common.scheduler import (Placement, UnknownTemplate, filter_node, free_capacity, hypothetical_nodes,
-                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_pending,
-                                          simulate_replicas,
+                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_outage,
+                                          simulate_pending, simulate_replicas,
                                           tolerates, fmt_memory)
 
 
@@ -950,6 +950,80 @@ def test_simulate_drain_on_single_node_cluster_leaves_everything_pending():
 
 
 GPU = 'nvidia.com/gpu'
+
+
+def zoned(name, zone, **kw):
+    return node(name, labels={'topology.kubernetes.io/zone': zone}, **kw)
+
+
+def test_simulate_outage_never_uses_the_room_of_another_lost_node():
+    # Given — a2 is empty, but it goes down with a1
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a'), zoned('b1', 'b', cpu=2000)]
+    pods = [pod('big', 'a1', 3000), pod('small', 'a1', 1000), pod('waiting', None, 1500)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then — the pod that was already Pending neither shows up nor takes room
+    assert result['nodes'] == ['a1', 'a2']
+    assert result['remainingNodes'] == 1
+    assert result['fits'] is False
+    assert result['placements'] == [
+        {'pod': 'small', 'namespace': 'default', 'cpu': 1000, 'memory': 0, 'from': 'a1', 'to': 'b1'}]
+    assert result['pending'] == [{'pod': 'big', 'namespace': 'default', 'cpu': 3000, 'memory': 0, 'from': 'a1',
+                                  'reasons': [{'slug': 'insufficient-cpu', 'nodes': 1}]}]
+
+
+def test_simulate_outage_packs_the_pods_of_all_lost_nodes_together():
+    # Given — either pod alone fits on b1, both do not
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a'), zoned('b1', 'b')]
+    pods = [pod('web-1', 'a1', 3000), pod('web-2', 'a2', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then
+    assert [(p['pod'], p['from'], p['to']) for p in result['placements']] == [('web-1', 'a1', 'b1')]
+    assert [(p['pod'], p['from']) for p in result['pending']] == [('web-2', 'a2')]
+
+
+def test_simulate_outage_skips_node_bound_pods_and_loses_naked_ones():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('agent', 'a1', 100, owner_kind='DaemonSet'), pod('proxy', 'a1', 100, owner_kind='Node'),
+            pod('debug', 'a1', 100, owner_kind=None), pod('elsewhere', 'b1', 100, owner_kind=None)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then
+    assert [(s['pod'], s['reason'], s['from']) for s in result['skipped']] == [
+        ('agent', 'daemonset', 'a1'), ('proxy', 'static', 'a1')]
+    assert result['lost'] == [{'pod': 'debug', 'namespace': 'default', 'cpu': 100, 'memory': 0, 'from': 'a1'}]
+    assert result['placements'] == result['pending'] == []
+    assert result['fits'] is True
+
+
+def test_simulate_outage_of_every_node_leaves_everything_pending():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a')]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, [pod('web', 'a1', 100)])
+
+    # Then
+    assert result['remainingNodes'] == 0
+    assert result['fits'] is False
+    assert [(p['pod'], p['reasons']) for p in result['pending']] == [('web', [])]
+
+
+def test_simulate_outage_matches_folded_capacity_types_and_unknown_groups_return_none():
+    # Given — EKS spells it SPOT
+    nodes = [node('a', labels={'eks.amazonaws.com/capacityType': 'SPOT'}), node('b')]
+
+    # When / Then
+    assert simulate_outage('capacityType', 'spot', nodes, [])['nodes'] == ['a']
+    assert simulate_outage('zone', 'a', nodes, []) is None
 
 
 def test_free_capacity_subtracts_extended_requests():

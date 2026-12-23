@@ -64,3 +64,7 @@ def node_topology(labels: Optional[dict]) -> dict:
         'nodePool': _first(labels, NODE_POOL_LABELS),
         'capacityType': _capacity_type(labels),
     }
+
+
+# The facts nodes can be grouped by, e.g. to simulate losing a whole group.
+TOPOLOGY_FIELDS = tuple(node_topology(None))

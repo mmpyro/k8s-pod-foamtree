@@ -1,9 +1,10 @@
 """Dry-run scheduler: the kube-scheduler filter phase, emulated against free allocatable.
 
-Backs five what-if questions — "can this pod fit anywhere?", "where would this
-node's pods go if it were drained?", "which nodes could be removed?", "can this
-workload scale out by N replicas?" and "where would the Pending pods go?". It deliberately covers only the predicates
-that decide most placements: node condition, cordon, nodeSelector, required node
+Backs six what-if questions — "can this pod fit anywhere?", "where would this
+node's pods go if it were drained?", "what if a whole zone or node pool is lost?",
+"which nodes could be removed?", "can this workload scale out by N replicas?" and
+"where would the Pending pods go?". It deliberately covers only the predicates that
+decide most placements: node condition, cordon, nodeSelector, required node
 affinity, taints and tolerations, pod count, CPU, memory and extended resource
 requests (GPUs, ephemeral-storage, hugepages), DoNotSchedule topology spread, and
 required inter-pod affinity and anti-affinity. Drains also honour
@@ -968,6 +969,58 @@ def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None,
         # Pods `kubectl drain` would keep retrying to evict; they stay on the node.
         'blocked': blocked,
         'pdbsChecked': pdbs is not None,
+    }
+
+
+def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources],
+                    pods: Iterable[PodResources]) -> Optional[dict]:
+    """Every node whose topology fact `by` (one of TOPOLOGY_FIELDS) is `value` vanishes at once.
+
+    Their pods are packed onto the surviving nodes like a drain's evicted pods, but
+    an outage asks no PodDisruptionBudget, and a naked pod is lost: nothing recreates
+    it. Pods that were already Pending are left out, so the moved pods get the free
+    room first. Returns None when no node is in the group.
+    """
+    all_nodes, all_pods = list(nodes), list(pods)
+    gone = {n.name for n in all_nodes if node_topology(n.labels)[by] == value}
+    if not gone:
+        return None
+    remaining = [n for n in all_nodes if n.name not in gone]
+    free = free_capacity(remaining, all_pods)
+    placement = Placement(remaining, all_pods)
+    alloc = {n.name: _allocatable(n) for n in remaining}
+
+    skipped, lost, displaced = [], [], []
+    for pod in (p for p in all_pods if p.node_name in gone):
+        why = DRAIN_SKIPPED_OWNERS.get(pod.owner_kind)
+        if why:
+            skipped.append({'pod': pod.name, 'namespace': pod.namespace, 'from': pod.node_name, 'reason': why})
+        elif pod.owner_kind is None:
+            lost.append({'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0,
+                         'memory': pod.memory or 0, 'from': pod.node_name})
+        else:
+            displaced.append(pod)
+
+    placements, pending = [], []
+    for pod in _biggest_first(displaced, alloc):
+        entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0,
+                 'from': pod.node_name}
+        target, rejections = _bind_best(pod, remaining, free, placement, alloc)
+        if target is None:
+            pending.append({**entry, 'reasons': _unschedulable_summary(rejections)})
+        else:
+            placements.append({**entry, 'to': target})
+
+    return {
+        'by': by,
+        'value': value,
+        'nodes': sorted(gone),
+        'fits': not pending,
+        'remainingNodes': len(remaining),
+        'placements': placements,
+        'pending': pending,
+        'skipped': skipped,
+        'lost': lost,
     }
 
 

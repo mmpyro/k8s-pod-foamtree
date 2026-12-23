@@ -322,6 +322,57 @@ def test_simulate_drain_returns_internal_server_error(k8s_client, test_client):
     assert response.status_code == 500
 
 
+def zoned_cluster():
+    cluster = simulation_cluster()
+    cluster.get_node_resources.return_value = [
+        NodeResources(name, 4000, float(bitmath.GiB(16).kB), labels={'topology.kubernetes.io/zone': zone})
+        for name, zone in (('a', 'zone-a'), ('b', 'zone-b'))]
+    cluster.get_pod_resources.return_value = [
+        PodResources('web', 'a', 1000, float(bitmath.GiB(1).kB), [], [], owner_kind='ReplicaSet')]
+    return cluster
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_places_the_pods_of_a_lost_zone(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = zoned_cluster()
+
+    # When
+    response = test_client.get('/simulate/outage?by=zone&value=zone-a&context=minikube')
+
+    # Then
+    assert response.status_code == 200
+    k8s_client.assert_any_call('minikube', 500)
+    assert response.json['nodes'] == ['a']
+    assert [(p['from'], p['to']) for p in response.json['placements']] == [('a', 'b')]
+
+
+@pytest.mark.parametrize('query, status', [('', 400), ('by=hostname&value=a', 400), ('by=zone', 400),
+                                           ('by=zone&value=', 400), ('by=zone&value=zone-c', 404)])
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_rejects_bad_groups(k8s_client, query, status, test_client):
+    # Given
+    k8s_client.return_value = zoned_cluster()
+
+    # When
+    response = test_client.get(f'/simulate/outage?{query}')
+
+    # Then
+    assert response.status_code == status
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_returns_internal_server_error(k8s_client, test_client):
+    # Given
+    k8s_client.return_value.get_node_resources.side_effect = Exception('Cannot connect to k8s api')
+
+    # When
+    response = test_client.get('/simulate/outage?by=zone&value=zone-a')
+
+    # Then
+    assert response.status_code == 500
+
+
 @patch('k8sfoam.src.app.K8sClient')
 def test_simulate_fit_adds_hypothetical_nodes_from_a_template_and_a_shape(k8s_client, test_client):
     # Given

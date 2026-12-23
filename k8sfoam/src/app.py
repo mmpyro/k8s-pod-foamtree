@@ -18,11 +18,12 @@ from k8sfoam.src.k8s.cache import CacheRegistry
 from k8sfoam.src.utils.mappers import FoamTreeMapper
 from k8sfoam.src.common.resources import convert_cpu, convert_memory, convert_extended, is_extended
 from k8sfoam.src.common.dtos import NodeResources, PodResources
+from k8sfoam.src.common.node_topology import TOPOLOGY_FIELDS
 from k8sfoam.src.pricing import PriceBook
 from k8sfoam.src.report import parse_fail_on, run_report
 from k8sfoam.src.common.scheduler import (DRAIN_SKIPPED_OWNERS, MAX_EXTRA_NODES, MAX_REPLICAS, UnknownTemplate,
-                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_pending,
-                                          simulate_replicas)
+                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_outage,
+                                          simulate_pending, simulate_replicas)
 from k8sfoam.src.synthetic.client import DEFAULT_CHURN_INTERVAL, SyntheticRegistry
 from k8sfoam.src.synthetic.scenarios import DEFAULT_SEED
 from urllib.parse import urlparse
@@ -467,6 +468,22 @@ def create_app(page_size: int = DEFAULT_PAGE_SIZE, watch: bool = True,
                 return str(ex), 500
             if result is None:
                 return f'Node {node_name} not found', 404
+            return jsonify(result)
+
+        @app.route('/simulate/outage', methods=['GET'])
+        def simulate_group_outage():
+            by, value = request.args.get('by', ''), request.args.get('value')
+            if by not in TOPOLOGY_FIELDS:
+                return f'by must be one of {", ".join(TOPOLOGY_FIELDS)}, got {by!r}', 400
+            if not value:
+                return 'value is required, e.g. by=zone&value=us-east-1a', 400
+            try:
+                k8s_client = cluster(request.args.get('context'))
+                result = simulate_outage(by, value, k8s_client.get_node_resources(), k8s_client.get_pod_resources())
+            except Exception as ex:
+                return str(ex), 500
+            if result is None:
+                return f'No node with {by} {value}', 404
             return jsonify(result)
 
         @app.route('/simulate/pending', methods=['POST'])
