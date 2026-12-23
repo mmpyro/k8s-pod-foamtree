@@ -47,6 +47,21 @@ def test_should_extract_the_scheduling_gates_of_an_unbound_pod():
     assert plain_resources.scheduling_gates == []
 
 
+def test_should_extract_the_priority_of_a_pod():
+    # Given
+    ranked = create_pod('dns', 'node-1', priority=2000000000, priority_class='system-cluster-critical',
+                        preemption_policy='PreemptLowerPriority')
+    plain = create_pod('web', 'node-1')
+
+    # When
+    extractor = ResourcesExtractor()
+    ranked_resources, plain_resources = (extractor.extract_pod_requested_resources(p) for p in (ranked, plain))
+
+    # Then
+    assert ranked_resources[-3:] == (2000000000, 'system-cluster-critical', 'PreemptLowerPriority')
+    assert plain_resources[-3:] == (None, None, None)
+
+
 def test_should_extract_pod_resources_with_multi_container_pod():
     # Given
     extractor = ResourcesExtractor()

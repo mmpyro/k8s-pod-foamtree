@@ -163,7 +163,9 @@ class ResourcesExtractor():
                             _pod_affinity_terms(affinity.pod_affinity if affinity is not None else None),
                             _pod_affinity_terms(affinity.pod_anti_affinity if affinity is not None else None),
                             _topology_spread(pod, labels),
-                            [g.name for g in pod.spec.scheduling_gates or []])
+                            [g.name for g in pod.spec.scheduling_gates or []],
+                            priority=pod.spec.priority, priority_class=pod.spec.priority_class_name,
+                            preemption_policy=pod.spec.preemption_policy)
 
     def extract_disruption_budget(self, pdb) -> DisruptionBudget:
         # A budget the controller has not processed yet reports no status: nothing may be evicted.

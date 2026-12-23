@@ -16,7 +16,8 @@ def create_list(items, next_page=None, resource_version='1') -> MagicMock:
 def create_pod(name: str, node_name: str, containers=[], init_containers=None,
                namespace='default', labels=None, qos_class='Burstable', node_selector=None,
                tolerations=None, owner_kind='ReplicaSet', annotations=None, phase='Running',
-               owner_name=None, affinity=None, topology_spread_constraints=None, scheduling_gates=None) -> MagicMock:
+               owner_name=None, affinity=None, topology_spread_constraints=None, scheduling_gates=None,
+               priority=None, priority_class=None, preemption_policy=None) -> MagicMock:
     pod = MagicMock()
     metadata = MagicMock()
     metadata.name = name
@@ -34,6 +35,9 @@ def create_pod(name: str, node_name: str, containers=[], init_containers=None,
     spec.affinity = affinity
     spec.topology_spread_constraints = topology_spread_constraints
     spec.scheduling_gates = scheduling_gates
+    spec.priority = priority
+    spec.priority_class_name = priority_class
+    spec.preemption_policy = preemption_policy
     spec.containers = containers
     spec.init_containers = init_containers
     status = MagicMock()

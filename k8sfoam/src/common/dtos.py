@@ -13,13 +13,15 @@ from collections import namedtuple
 # topologyKey, labelSelector, minDomains, nodeAffinityPolicy, nodeTaintsPolicy}),
 # with matchLabelKeys already folded into labelSelector.
 # scheduling_gates names the spec.schedulingGates keeping an unbound pod out of the scheduler.
+# priority is the resolved spec.priority (None counts as 0), priority_class the PriorityClass it
+# came from; preemption_policy Never keeps the pod from evicting others.
 # They are declared last with defaults so existing positional construction keeps working.
 PodResources = namedtuple(
     'PodResources',
     'name node_name cpu memory containers init_containers namespace labels qos_class extended '
     'node_selector tolerations owner_kind owner_name node_affinity pod_affinity pod_anti_affinity topology_spread '
-    'scheduling_gates',
-    defaults=('', None, None, None, None, None, None, None, None, None, None, None, None)
+    'scheduling_gates priority priority_class preemption_policy',
+    defaults=('', None, None, None, None, None, None, None, None, None, None, None, None, None, None, None)
 )
 # `extended` on every DTO maps a non-cpu/memory resource name (nvidia.com/gpu,
 # ephemeral-storage, hugepages-2Mi) to a count, or to kB for byte-sized ones.

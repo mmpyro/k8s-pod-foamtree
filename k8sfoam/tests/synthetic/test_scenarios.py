@@ -111,6 +111,17 @@ def test_only_the_shop_keeps_pending_pods_and_only_those_that_ask_for_it():
     assert unbound == {SHOP: ['catalog-import', 'quarterly-backfill', 'web-arm-canary'], ML: [], PLATFORM: []}
 
 
+def test_every_cluster_ranks_its_pods(clusters):
+    # When
+    classes = {context: {p.priority_class for p in pods} for context, (_, pods, _) in clusters.items()}
+    by_class = {p.priority_class: p.priority for _, pods, _ in clusters.values() for p in pods}
+
+    # Then
+    every = {None, 'system-node-critical', 'system-cluster-critical', 'business-critical', 'batch-low'}
+    assert classes == {SHOP: every, ML: every, PLATFORM: every}
+    assert by_class[None] == 0 and by_class['batch-low'] < 0 < by_class['business-critical'] < by_class['system-cluster-critical']
+
+
 def test_the_shop_backfill_fits_once_the_general_pool_grows(clusters):
     # Given
     nodes, pods, payload = clusters[SHOP]
