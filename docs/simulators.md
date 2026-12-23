@@ -73,8 +73,9 @@ Set **Group by** in the sidebar, then click the bolt (**Simulate loss**) on a ro
 It works for a zone, region, node pool, instance type or capacity type. The group of nodes without the label has no
 button.
 
-All nodes of the group vanish at once. The simulator places their pods on the remaining nodes, biggest first, each on
-the passing node with the most headroom left. Pods of one lost node never use the free room of another lost node. If the
+All nodes of the group vanish at once. The simulator places their pods on the remaining nodes, highest
+[priority](#pods-that-fit-only-by-evicting-others) first, then biggest first, each on the passing node with the most
+headroom left. A pod that fits on none of them may evict pods of lower priority from a remaining node. Pods of one lost node never use the free room of another lost node. If the
 group holds every node, every pod stays `Pending`.
 
 The report lists:
@@ -82,11 +83,13 @@ The report lists:
 - **Would stay Pending:** the pods that fit on no remaining node, with the scheduler-style tally.
 - **Lost for good:** naked pods. No controller recreates them, so the simulator does not place them.
 - **Rescheduled:** the pods that move, with the node they were on and the node they go to.
+- **Displaced by preemption:** the pods on the remaining nodes that are evicted to make room.
 - **Goes down with its node:** DaemonSet and static pods. They are not placed elsewhere.
 
 !!! warning "An outage ignores PodDisruptionBudgets"
-    A budget only limits voluntary evictions, such as a drain. A lost zone does not ask it. So the simulator does not
-    read the budgets here, and a budget never keeps a pod in place.
+    A budget only limits voluntary evictions, such as a drain. A lost zone does not ask it. So a budget never keeps a
+    pod in place here, and the pods that go down do not use it up. The simulator reads the budgets only to choose which
+    pods to evict on the remaining nodes.
 
 Pods that were already `Pending` are not part of the result. The moved pods are placed first, as if the waiting pods
 were not there. In a real outage the two groups compete for the same room.
@@ -218,7 +221,7 @@ free. `web-arm-canary` selects `kubernetes.io/arch=arm64`, and every node is amd
 ## Pods that fit only by evicting others
 
 A pod with a higher priority can push others out. When a pod passes no node, *Can I fit this pod?*, *Simulate drain*,
-*Can I scale this workload?* and *Do the pending pods fit?* look for pods to evict, the way kube-scheduler's preemption
+*Simulate loss*, *Can I scale this workload?* and *Do the pending pods fit?* look for pods to evict, the way kube-scheduler's preemption
 does. The result then says, for example, *It fits on ip-10-0-1-5 only by evicting batch/report-1*. A normal fit always
 wins, and the summary of a run that evicts is amber, never green.
 
@@ -252,7 +255,8 @@ Victims are listed under **Displaced by preemption**. The simulator **does not p
 have another place to go. Their room and their affinity and spread effects are gone for the pods that come later in
 the run. Pods are placed highest priority first, so a pod placed in a run is never evicted later in the same run.
 
-*Which nodes could be removed?* never counts on preemption. A node whose pods only fit by evicting others is not spare.
+*Which nodes could be removed?* and the right-sizing what-if never count on preemption. A node whose pods only fit by
+evicting others is not spare.
 
 On demo-shop, *Can I fit this pod?* has two presets with the same 6 CPUs and 24Gi. *Big batch job* fits nowhere.
 *High-priority big job* fits by evicting one `recs-model` pod.
