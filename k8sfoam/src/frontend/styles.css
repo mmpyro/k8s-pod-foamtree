@@ -1461,6 +1461,8 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 .sim-caveat { margin-top: 14px; font-size: 10.5px; color: var(--text-soft); line-height: 1.5; }
 
 .sim-summary-neutral { color: var(--text-dim); border-color: var(--line-2); background: var(--bg-2); }
+.sim-group + .pod-rows { margin-top: 12px; }
+.sim-summary-warn { color: var(--warn); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); }
 .sim-row-warn { border-left: 3px solid var(--warn); }
 .sim-reasons-warn { color: var(--warn); }
 .sim-row-click { cursor: pointer; }

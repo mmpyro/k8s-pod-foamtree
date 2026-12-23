@@ -8,6 +8,7 @@
 
 const { useState, useEffect } = React;
 const { isBytes } = window.k8sResources;
+const { priorityLabel, parsePriorityField, evictedNames, displacedPods } = window.k8sPriority;
 
 // Ordered the way the backend's filter evaluates them.
 const REASONS = {
@@ -48,11 +49,20 @@ function blockerLabel(b) {
 // verdict is read as "necessary", not "guaranteed".
 const CAVEAT = "Filter phase only: CPU, memory, extended resources (GPUs, ephemeral-storage, hugepages), " +
   "pod count, cordon, readiness, nodeSelector, taints, required node and pod (anti-)affinity and " +
-  "DoNotSchedule topology spread; drains honour PodDisruptionBudgets. Volume zones are not simulated.";
+  "DoNotSchedule topology spread; drains honour PodDisruptionBudgets. A pod that fits nowhere may evict pods of " +
+  "lower priority, which are not placed again. Volume zones are not simulated.";
 
 // Shown when the server could not list PodDisruptionBudgets (RBAC), so drains ignored them.
 const PDB_UNCHECKED = "PodDisruptionBudgets not checked: the server may not list them (RBAC), " +
   "so a real drain may still wait on some pods.";
+
+const PDB_UNCHECKED_EVICTS = "PodDisruptionBudgets not checked: the server may not list them (RBAC), " +
+  "so evicting these pods may go past one.";
+
+// Green for a clean fit, amber when every pod gets a node but others lose theirs, red when some pod gets none.
+const summaryTone = (allPlaced, displaced) => (!allPlaced ? "fail" : displaced ? "warn" : "ok");
+
+const byEvicting = n => `by evicting ${plural(n, "pod")} of lower priority`;
 
 function reasonLabel(slug) {
   return (REASONS[slug] || { label: slug }).label;
@@ -320,12 +330,13 @@ function hypotheticalNodes(result, placements = []) {
     name: p.pod, namespace: p.namespace, cpu: p.cpu, memory: p.memory, extended: p.extended || {}, owner,
     containers: [{ name: p.pod, cpu: p.cpu, memory: p.memory, extended: p.extended || {} }],
   });
+  const evicted = new Set(displacedPods({ placements }).map(e => `${e.namespace}/${e.pod}`));
   return (result.hypotheticalNodes || []).map(h => ({
     name: h.name, cpu: h.cpu, memory: h.memory, extended: h.extended, taints: h.taints, topology: h.topology,
     conditions: { Ready: true }, warnings: [], unschedulable: false,
     pods: [
       // Copies are named <daemonset>-<node>.
-      ...h.daemonPods.map(p => pod(p, { kind: "DaemonSet", name: p.pod.slice(0, -(h.name.length + 1)) })),
+      ...h.daemonPods.filter(p => !evicted.has(`${p.namespace}/${p.pod}`)).map(p => pod(p, { kind: "DaemonSet", name: p.pod.slice(0, -(h.name.length + 1)) })),
       ...placements.filter(p => p.to === h.name).map(p => pod(p, null)),
     ],
   }));
@@ -337,11 +348,14 @@ const hypotheticalCount = result => (result.hypotheticalNodes || []).length;
 // the ghost nodes to draw next to the real ones.
 function fitSimulation(result) {
   const extra = hypotheticalCount(result);
+  const pre = result.preemption;
   return {
     kind: "fit",
-    summary: `fits ${result.fits} / ${result.total} nodes${extra ? ` (${extra} hypothetical)` : ""}`,
+    summary: pre
+      ? `fits on ${pre.node} only ${byEvicting(pre.evicts.length)}`
+      : `fits ${result.fits} / ${result.total} nodes${extra ? ` (${extra} hypothetical)` : ""}`,
     ok: result.fits > 0,
-    verdicts: new Map(result.nodes.map(n => [n.node, n.fits ? "ok" : "fail"])),
+    verdicts: new Map(result.nodes.map(n => [n.node, n.fits || (pre && pre.node === n.node) ? "ok" : "fail"])),
     hypothetical: hypotheticalNodes(result),
   };
 }
@@ -352,10 +366,11 @@ function drainSimulation(result) {
   const moved = result.placements.length + result.pending.length;
   const blocked = (result.blocked || []).length;
   const extra = hypotheticalCount(result);
-  const summary = (!result.fits
+  const summary = (result.pending.length
     ? `drain ${result.node}: ${result.pending.length} pending`
-    : `drain ${result.node}: ${moved} pod${moved === 1 ? "" : "s"} fit`) +
-    (extra ? ` with ${plural(extra, "hypothetical node")}` : "");
+    : `drain ${result.node}: ${moved} pod${moved === 1 ? "" : "s"} ${result.displaced ? "placed" : "fit"}`) +
+    (extra ? ` with ${plural(extra, "hypothetical node")}` : "") +
+    (result.displaced ? `, ${byEvicting(result.displaced)}` : "");
   return {
     kind: "drain",
     summary: blocked ? `${summary}, ${blocked} held by PDB` : summary,
@@ -372,9 +387,10 @@ function pendingSimulation(result) {
   const withExtra = extra ? ` with ${plural(extra, "hypothetical node")}` : "";
   return {
     kind: "pending",
-    summary: result.fits
-      ? `${plural(result.total, "pending pod")} fit${withExtra}`
-      : `${result.pending.length} of ${plural(result.total, "pending pod")} still pending${withExtra}`,
+    summary: (result.pending.length
+      ? `${result.pending.length} of ${plural(result.total, "pending pod")} still pending${withExtra}`
+      : `${plural(result.total, "pending pod")} ${result.displaced ? "placed" : "fit"}${withExtra}`) +
+      (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
     ok: result.fits,
     verdicts,
     hypothetical: hypotheticalNodes(result, result.placements),
@@ -403,16 +419,17 @@ function consolidationSimulation(result) {
 // count, the nodes that took none could not take one either: "fail".
 function replicasSimulation(result) {
   const verdicts = new Map();
+  const short = result.requested - result.placed;
   for (const v of result.nodes) {
     if (v.replicas > 0) verdicts.set(v.node, "ok");
-    else if (!result.fits) verdicts.set(v.node, "fail");
+    else if (short) verdicts.set(v.node, "fail");
   }
   const { name } = result.workload;
   return {
     kind: "replicas",
-    summary: result.fits
-      ? `${name} +${result.requested}: all fit`
-      : `${name} +${result.requested}: ${result.placed} fit, ${result.requested - result.placed} pending`,
+    summary: `${name} +${result.requested}: ` +
+      (short ? `${result.placed} ${result.displaced ? "placed" : "fit"}, ${short} pending` : result.displaced ? "all placed" : "all fit") +
+      (result.displaced ? `, ${byEvicting(result.displaced)}` : ""),
     ok: result.fits,
     verdicts,
   };
@@ -420,6 +437,33 @@ function replicasSimulation(result) {
 
 function SimCaveat() {
   return <div className="sim-caveat">{CAVEAT}</div>;
+}
+
+// "by evicting batch/report-1" under a placement that is no normal fit.
+function EvictsNote({ evicts }) {
+  if (!evicts || !evicts.length) return null;
+  return <span className="sim-reasons-warn" title={evictedNames(evicts, Infinity)}>by evicting {evictedNames(evicts)}</span>;
+}
+
+// The pods a run evicts to make room. `unchecked` adds the PDB note where the report does not already show one.
+function Displaced({ result, unchecked }) {
+  const evicts = displacedPods(result);
+  if (!evicts.length) return null;
+  return (
+    <div className="sim-group">
+      <div className="ov-section-title">Displaced by preemption · {evicts.length}</div>
+      <div className="sim-note">These pods lose their node. The simulation does not place them again.</div>
+      {unchecked && result.pdbsChecked === false && <div className="sim-note">{PDB_UNCHECKED_EVICTS}</div>}
+      <div className="sim-skipped">
+        {evicts.map(e => (
+          <div key={`${e.namespace}/${e.pod}`} className="taint-row">
+            <code>{e.namespace}/{e.pod}</code>
+            <span className="taint-effect">priority {e.priority}{e.violatesPdb ? " · goes past its PodDisruptionBudget" : ""}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function CloseIcon() {
@@ -438,6 +482,7 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
   const [tolerationText, setTolerationText] = useState("");
   const [affinityText, setAffinityText] = useState("");
   const [extendedText, setExtendedText] = useState("");
+  const [priorityText, setPriorityText] = useState("");
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -454,10 +499,11 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
   // Same name=quantity syntax as the selector; quantities are validated server-side.
   const { selector: extended, errors: extErrors } = parseSelector(extendedText);
   const { extraNodes, errors: nodeErrors } = toExtraNodes(extraRows);
-  const formErrors = [...selErrors, ...affErrors, ...tolErrors, ...extErrors, ...nodeErrors];
+  const { priority, errors: priErrors } = parsePriorityField(priorityText);
+  const formErrors = [...selErrors, ...affErrors, ...tolErrors, ...extErrors, ...priErrors, ...nodeErrors];
   const preset = matchPreset(presets, {
     cpu, memory, extended: extendedText, nodeSelector: selectorText, nodeAffinity: affinityText,
-    tolerations: tolerationText,
+    tolerations: tolerationText, priority: priorityText,
   });
   const customInDemo = window.k8sApi.isStatic && !preset;
 
@@ -468,6 +514,7 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
     setSelectorText(p.form.nodeSelector);
     setAffinityText(p.form.nodeAffinity || "");
     setTolerationText(p.form.tolerations);
+    setPriorityText(p.form.priority || "");
     setError(null);
   };
 
@@ -476,7 +523,7 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
     if (formErrors.length) return;
     setBusy(true);
     try {
-      const spec = { cpu, memory, extended, nodeSelector: selector, nodeAffinity, tolerations, extraNodes };
+      const spec = { cpu, memory, extended, nodeSelector: selector, nodeAffinity, tolerations, priority, extraNodes };
       const res = await window.k8sApi.fit(ctx, spec, preset && preset.id);
       setResult(res);
       setError(null);
@@ -547,6 +594,11 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
             <input value={tolerationText} onChange={e => setTolerationText(e.target.value)}
               placeholder="dedicated=gpu:NoSchedule, spot  ( * tolerates all )" spellCheck="false" />
           </label>
+          <label className="sim-field sim-wide">
+            <span className="ov-label">Priority</span>
+            <input value={priorityText} onChange={e => setPriorityText(e.target.value)}
+              placeholder="0, or the value of its PriorityClass, e.g. 1000000" spellCheck="false" inputMode="numeric" />
+          </label>
           <ExtraNodesField nodes={nodes} rows={extraRows} setRows={setExtraRows} />
           <div className="sim-actions sim-wide">
             {formErrors.map((m, i) => <span key={i} className="sim-error">{m}</span>)}
@@ -563,13 +615,17 @@ function FitModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
 
         {result && (
           <div className="overlay-pods">
-            <div className={`sim-summary ${result.fits ? "sim-summary-ok" : "sim-summary-fail"}`}>
-              {realFits
+            <div className={`sim-summary sim-summary-${summaryTone(result.fits || result.preemption, result.preemption)}`}>
+              {result.preemption
+                ? `No node has room for it. It fits on ${result.preemption.hypothetical ? "the hypothetical " : ""}${result.preemption.node} ` +
+                  `only by evicting ${evictedNames(result.preemption.evicts)}.`
+                : realFits
                 ? `${realFits} of ${real.length} nodes can schedule it — no scale-up needed.`
                 : extraFits
                   ? `No current node can schedule it, but ${extraFits} of the ${plural(extra.length, "hypothetical node")} could — that scale-up would place it.`
                   : `No node can schedule it${extra.length ? ", not even a hypothetical one" : ""} — this pod would stay Pending (or trigger a scale-up).`}
             </div>
+            <Displaced result={result} unchecked />
             <div className="pod-rows">
               {rows.map(n => (
                 <div key={n.node} className={`pod-row sim-row ${n.fits ? "sim-row-ok" : "sim-row-fail"}`}>
@@ -625,7 +681,7 @@ function DrainButton({ ctx, nodeName, onReport }) {
 
 function PodLine({ p, memUnit, fmtMem, children }) {
   return (
-    <div className={`pod-row sim-row ${p.reasons ? "sim-row-fail" : "sim-row-ok"}`}>
+    <div className={`pod-row sim-row sim-row-${summaryTone(!p.reasons, (p.evicts || []).length)}`}>
       <div className="pod-row-name">
         <code>{p.namespace}/{p.pod}</code>
         {children}
@@ -653,14 +709,15 @@ function DrainReport({ report, ctx, nodes, onReport, memUnit, fmtMem }) {
   const rerun = async (extraNodes) => onReport({ result: await window.k8sApi.drain(ctx, r.node, extraNodes) });
   return (
     <>
-      <div className={`sim-summary ${r.fits && !blocked.length ? "sim-summary-ok" : "sim-summary-fail"}`}>
+      <div className={`sim-summary sim-summary-${summaryTone(!r.pending.length && !blocked.length, r.displaced)}`}>
         {moved === 0
           ? (blocked.length ? "Nothing can be evicted yet." : "Nothing to move — this node runs no evictable pods.")
-          : r.fits
-            ? `All ${moved} evicted pod${moved === 1 ? "" : "s"} fit on the remaining ${r.remainingNodes} node${r.remainingNodes === 1 ? "" : "s"}` +
-              `${extra ? `, ${extra} of them hypothetical` : ""}.`
+          : !r.pending.length
+            ? `All ${moved} evicted pod${moved === 1 ? "" : "s"} ${r.displaced ? "get a place" : "fit"} on the remaining ${r.remainingNodes} node${r.remainingNodes === 1 ? "" : "s"}` +
+              `${extra ? `, ${extra} of them hypothetical` : ""}${r.displaced ? `, but only ${byEvicting(r.displaced)}` : ""}.`
             : `${r.pending.length} of ${moved} pods would go Pending — the cluster lacks headroom` +
-              `${extra ? `, even with ${plural(extra, "hypothetical node")}` : ""}.`}
+              `${extra ? `, even with ${plural(extra, "hypothetical node")}` : ""}` +
+              `${r.displaced ? `, and others only get a place ${byEvicting(r.displaced)}` : ""}.`}
         {blocked.length > 0 && ` kubectl drain would wait on ${plural(blocked.length, "pod")} held by a PodDisruptionBudget.`}
         {unmanaged > 0 && ` ${unmanaged} naked pod${unmanaged === 1 ? " has" : "s have"} no controller and would not be recreated.`}
       </div>
@@ -715,6 +772,7 @@ function DrainReport({ report, ctx, nodes, onReport, memUnit, fmtMem }) {
               <PodLine key={`${p.namespace}/${p.pod}`} p={p} memUnit={memUnit} fmtMem={fmtMem}>
                 <div className="sim-reasons sim-reasons-ok">
                   <span>→ {p.to}</span>
+                  <EvictsNote evicts={p.evicts} />
                   {p.hypothetical && <span className="sim-tag sim-tag-hyp">hypothetical</span>}
                   {p.unmanaged && <span className="sim-tag" title="No controller owns it: the drain deletes it for good">naked pod</span>}
                 </div>
@@ -723,6 +781,8 @@ function DrainReport({ report, ctx, nodes, onReport, memUnit, fmtMem }) {
           </div>
         </div>
       )}
+
+      <Displaced result={r} />
 
       {r.skipped.length > 0 && (
         <div className="sim-group">
@@ -933,6 +993,7 @@ function TemplateLine({ t, memUnit, fmtMem }) {
       {(t.topologySpread || []).length > 0 && (
         <span>topology spread <code>{t.topologySpread.map(c => `maxSkew ${c.maxSkew} per ${c.topologyKey}`).join("; ")}</code></span>
       )}
+      {priorityLabel(t) && <span>priority <code>{priorityLabel(t)}</code></span>}
       {t.tolerations.length > 0 && <span>tolerations <code>{t.tolerations.map(fmtToleration).join(", ")}</code></span>}
     </div>
   );
@@ -940,6 +1001,12 @@ function TemplateLine({ t, memUnit, fmtMem }) {
 
 function replicasHeadline(r, current) {
   const name = r.workload.name;
+  if (r.displaced) {
+    const how = `${r.placed === 1 ? "1 more replica gets" : `${r.placed} more replicas get`} a place only ${byEvicting(r.displaced)}`;
+    return r.placed === r.requested
+      ? `${how} — ${name} can scale from ${current} to ${current + r.placed} at their expense.`
+      : `${how} — replica ${current + r.placed + 1} of ${name} would stay Pending.`;
+  }
   if (r.fits) {
     const lead = r.requested === 1 ? "1 more replica fits" : `All ${r.requested} more replicas fit`;
     return `${lead} — ${name} can scale from ${current} to ${current + r.requested}.`;
@@ -1016,11 +1083,11 @@ function ReplicasModal({ ctx, workload, current, memUnit, fmtMem, onSimulation, 
         {result && (
           <div className="overlay-pods">
             <TemplateLine t={result.template} memUnit={memUnit} fmtMem={fmtMem} />
-            <div className={`sim-summary ${result.fits ? "sim-summary-ok" : "sim-summary-fail"}`}>
+            <div className={`sim-summary sim-summary-${summaryTone(result.placed === result.requested, result.displaced)}`}>
               {replicasHeadline(result, current)}
             </div>
 
-            {!result.fits && (
+            {result.placed < result.requested && (
               <div className="sim-group">
                 <div className="ov-section-title">Where it stops</div>
                 <div className="sim-reasons">
@@ -1050,6 +1117,7 @@ function ReplicasModal({ ctx, workload, current, memUnit, fmtMem, onSimulation, 
                 </div>
               </div>
             )}
+            <Displaced result={result} unchecked />
             <SimCaveat />
           </div>
         )}
@@ -1063,6 +1131,12 @@ function ReplicasModal({ ctx, workload, current, memUnit, fmtMem, onSimulation, 
 function pendingHeadline(r) {
   const extra = hypotheticalCount(r);
   if (r.total === 0) return r.gated.length ? "Every waiting pod is gated — nothing for the scheduler to place." : "No pod is waiting for a node.";
+  if (r.displaced) {
+    const how = `only get a place ${byEvicting(r.displaced)}`;
+    return r.pending.length
+      ? `${r.pending.length} of ${plural(r.total, "pending pod")} fit nowhere, and others ${how}.`
+      : `${plural(r.total, "pending pod")}: all get a node, but some ${how}.`;
+  }
   if (r.fits && extra) return `All ${plural(r.total, "pending pod")} fit once the ${plural(extra, "hypothetical node")} are added.`;
   if (r.fits) return `All ${plural(r.total, "pending pod")} fit on the current nodes — what keeps them Pending is something the simulator does not model, e.g. volumes.`;
   return `${r.pending.length} of ${plural(r.total, "pending pod")} fit nowhere${extra ? `, even with ${plural(extra, "hypothetical node")}` : ""}.`;
@@ -1091,7 +1165,7 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
         <div className="overlay-head">
           <div>
             <div className="overlay-title">Do the pending pods fit?</div>
-            <div className="overlay-sub">Place every pod waiting for a node, biggest first, like a drain does</div>
+            <div className="overlay-sub">Place every pod waiting for a node, highest priority first, then biggest, like a drain does</div>
           </div>
           <button className="icon-btn" onClick={onClose}><CloseIcon /></button>
         </div>
@@ -1102,7 +1176,7 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
 
           {result && (
             <>
-              <div className={`sim-summary ${result.fits ? "sim-summary-ok" : "sim-summary-fail"}`}>
+              <div className={`sim-summary sim-summary-${summaryTone(!result.pending.length, result.displaced)}`}>
                 {pendingHeadline(result)}
               </div>
               {result.total > 0 && (
@@ -1138,6 +1212,7 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
                       <PodLine key={`${p.namespace}/${p.pod}`} p={p} memUnit={memUnit} fmtMem={fmtMem}>
                         <div className="sim-reasons sim-reasons-ok">
                           <span>→ {p.to}</span>
+                          <EvictsNote evicts={p.evicts} />
                           {p.hypothetical && <span className="sim-tag sim-tag-hyp">hypothetical</span>}
                         </div>
                       </PodLine>
@@ -1145,6 +1220,8 @@ function PendingModal({ ctx, nodes, memUnit, fmtMem, onSimulation, onClose }) {
                   </div>
                 </div>
               )}
+
+              <Displaced result={result} unchecked />
 
               {result.gated.length > 0 && (
                 <div className="sim-group">

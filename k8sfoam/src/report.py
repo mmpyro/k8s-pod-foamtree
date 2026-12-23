@@ -75,6 +75,8 @@ def to_nodes(combined: dict) -> list:
                 'name': p['name'], 'namespace': p.get('namespace') or '', 'labels': p.get('labels') or {},
                 'hasInit': bool(p.get('hasInitContainers')),
                 'qos': p.get('qos') or '', 'findings': p.get('findings') or [], 'owner': p.get('owner') or None,
+                'priority': p.get('priority'), 'priorityClass': p.get('priorityClass') or None,
+                'preemptionPolicy': p.get('preemptionPolicy') or None,
                 'cpu': p['cpu'] or 0, 'mem': kb_to_mib(p['memory'] or 0), 'ext': pod_ext,
                 'containers': [{'name': c['name'], 'init': bool(c['init']), 'cpu': c['cpu'] or 0,
                                 'mem': kb_to_mib(c['memory'] or 0), 'ext': _ext(c.get('extended'))}
@@ -174,7 +176,8 @@ def report_json(nodes: list, context: str, pending_pods: int = 0, pricing: Optio
             'conditions': n['conditions'], 'price': n['price'],
             'pods': [{'name': p['name'], 'namespace': p['namespace'], 'owner': p['owner'], 'qos': p['qos'],
                       'labels': p['labels'], 'hasInit': p['hasInit'], 'cpu': p['cpu'], 'mem': p['mem'], 'extended': p['ext'],
-                      'findings': p['findings'], 'containers': p['containers']} for p in n['pods']],
+                      'findings': p['findings'], 'priority': p['priority'], 'priorityClass': p['priorityClass'],
+                      'preemptionPolicy': p['preemptionPolicy'], 'containers': p['containers']} for p in n['pods']],
         } for n in nodes],
     }
     return json.dumps(js_number(report), indent=2, ensure_ascii=False)

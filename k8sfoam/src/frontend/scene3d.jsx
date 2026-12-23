@@ -964,6 +964,7 @@ function SceneTooltip({ tip, memUnit, fmtMem }) {
       <div className="cube-tip-foot">
         {p.containers.length} container{p.containers.length === 1 ? "" : "s"}
         {p.qos && ` · ${p.qos}`}
+        {window.k8sPriority.priorityLabel(p) && ` · priority ${window.k8sPriority.priorityLabel(p)}`}
       </div>
       {p.findings.length > 0 && (
         <div className="cube-tip-audit">

@@ -8,6 +8,7 @@ import "./snapshot.js";
 import "./snapdiff.js";
 import "./nodestatus.jsx";
 import "./podaudit.jsx";
+import "./priority.js";
 import "./qos.jsx";
 import "./cost.jsx";
 import "./simulate.jsx";

@@ -324,6 +324,7 @@ function reportJson({ nodes, totals, context, metric, query, match, pendingPods,
       pods: n.pods.map(p => ({
         name: p.name, namespace: p.namespace, owner: p.owner, qos: p.qos, labels: p.labels, hasInit: p.hasInit,
         cpu: p.cpu, mem: p.mem, extended: p.ext, findings: p.findings,
+        priority: p.priority, priorityClass: p.priorityClass, preemptionPolicy: p.preemptionPolicy,
         ...(active ? { matched: match.pods.has(p) } : {}),
         containers: p.containers,
       })),

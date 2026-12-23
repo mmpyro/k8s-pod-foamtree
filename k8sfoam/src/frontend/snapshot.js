@@ -23,6 +23,8 @@ function toPayloadPod(p, isBytes) {
   return {
     name: p.name, namespace: p.namespace, owner: p.owner || null, qos: p.qos, labels: p.labels,
     findings: p.findings,
+    // Older reports lack these: undefined reads as an unknown priority, not as 0.
+    priority: p.priority, priorityClass: p.priorityClass, preemptionPolicy: p.preemptionPolicy,
     // Reports before schema 1 lack hasInit; their containers still say which are init.
     hasInitContainers: p.hasInit !== undefined ? !!p.hasInit : containers.some(c => c.init),
     cpu: p.cpu || 0, memory: mibToKb(p.mem), extended: extToKb(p.extended, isBytes),

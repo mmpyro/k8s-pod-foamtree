@@ -159,6 +159,10 @@ function toNode(n, idx) {
       findings: p.findings || [],
       // Controlling workload { kind, name }; null for naked pods and old data.
       owner: p.owner || null,
+      // null on snapshots from versions without it; the live backend sends 0 for none.
+      priority: p.priority ?? null,
+      priorityClass: p.priorityClass || null,
+      preemptionPolicy: p.preemptionPolicy || null,
       // Effective request (what the scheduler reserves) — init containers
       // run sequentially, so this is max(sum regular, max init), not a sum.
       cpu: p.cpu || 0,
@@ -2172,6 +2176,15 @@ function FocusOverlay({ node, nodes, onClose, metric, memUnit, ctx, onSimulation
                             {resourceMeta(name).short} {fmtValue(v, name, memUnit)}{resourceMeta(name).kind === "bytes" ? ` ${memUnit}` : ""}
                           </span>
                         ))}
+                      </div>
+                    )}
+                    {window.k8sPriority.priorityLabel(p) && (
+                      <div className="pod-row-containers">
+                        <span className="ext-pill" title={p.preemptionPolicy === "Never"
+                          ? "Pod priority; preemptionPolicy Never: it waits for room instead of evicting others"
+                          : "Pod priority: it may evict pods of lower priority when it fits nowhere"}>
+                          priority {window.k8sPriority.priorityLabel(p)}{p.preemptionPolicy === "Never" ? " · never preempts" : ""}
+                        </span>
                       </div>
                     )}
                     {p.findings.length > 0 && (

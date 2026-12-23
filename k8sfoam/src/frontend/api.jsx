@@ -104,26 +104,7 @@ const ADVISOR_OFF = "The demo has no AI advisor. Run k8sfoams with OPENAI_API_KE
 const withoutExtra = (extraNodes, answer) => ((extraNodes || []).length
   ? Promise.reject(new Error(EXTRA_NODES)) : answer());
 
-// The demo stores one replica run with the most copies the server allows. Each
-// copy only sees the ones placed before it, so the run for `count` is its first
-// `count` placements. Per-node reasons describe the end of the stored run; they
-// are only read when the result does not fit, and then both runs end alike.
-function firstReplicas(result, count) {
-  if (count >= result.requested) return result;
-  const placements = result.placements.slice(0, count);
-  const fits = placements.length === count;
-  const placed = {};
-  for (const node of placements) placed[node] = (placed[node] || 0) + 1;
-  return {
-    ...result,
-    requested: count,
-    placed: placements.length,
-    fits,
-    placements,
-    nodes: result.nodes.map(v => ({ ...v, replicas: placed[v.node] || 0 })),
-    pending: fits ? [] : result.pending,
-  };
-}
+// The demo stores one replica run with the most copies the server allows; priority.js cuts it down.
 
 // Relative URLs, so the site works under any path (/k8s-pod-foamtree/demo/ on GitHub Pages).
 function staticApi(base) {
@@ -153,7 +134,7 @@ function staticApi(base) {
     consolidation: ctx => file(ctx, "consolidation.json"),
     replicas: (ctx, workload, count) => file(ctx, `replicas/${workloadPath(workload)}.json`,
       `Workload ${workload.namespace}/${workload.kind}/${workload.name} not found`)
-      .then(result => firstReplicas(result, count)),
+      .then(result => window.k8sPriority.firstReplicas(result, count)),
     events: () => null,
     fitPresets: () => fetch(`${base}fit-presets.json`).then(readJson),
     // No server, no LLM: the advisor panel stays hidden in the demo.
