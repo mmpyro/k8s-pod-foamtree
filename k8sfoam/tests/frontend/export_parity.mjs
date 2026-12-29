@@ -26,6 +26,9 @@ globalThis.window = {};
 await import("../../src/frontend/snapshot.js");
 const app = src("app.jsx"), exp = src("export.jsx"), res = src("resources.jsx");
 const fns = (text, file, names) => names.map(name => extractFn(text, file, name));
+// These two hold no JSX, so they run as they are; podcost.js reads their globals.
+for (const f of ["cost.jsx", "workload.jsx"]) new Function("window", src(f))(window);
+await import("../../src/frontend/podcost.js");
 const code = [
   ...fns(res, "resources.jsx", ["isBytes", "detectResources"]),
   "function statusOf() { return null; }",  // only feeds n.status, which the exports never read
@@ -33,7 +36,7 @@ const code = [
   `function computeTotals(nodes) {${extract(app, "app.jsx", /const totals = useMemo\(\(\) => \{([\s\S]*?)\}, \[nodes\]\);/)[1]}}`,
   extract(exp, "export.jsx", /const CSV_COLUMNS = \[[\s\S]*?\];/)[0],
   extract(exp, "export.jsx", /const topo = .*;/)[0],
-  ...fns(exp, "export.jsx", ["extColumn", "csvColumns", "podRows", "csvCell", "toCsv", "reportJson"]),
+  ...fns(exp, "export.jsx", ["extColumn", "csvColumns", "cents", "podRows", "csvCell", "toCsv", "reportJson"]),
   "return { isBytes, toNode, computeTotals, podRows, csvColumns, toCsv, reportJson };",
 ].join("\n");
 const k = new Function("window", "APP_VERSION", code)(window, version);

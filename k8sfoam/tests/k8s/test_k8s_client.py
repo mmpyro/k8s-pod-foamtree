@@ -239,7 +239,6 @@ def test_listing_contexts_builds_no_api_client(config):
 def test_should_return_usage_from_metrics_server(client, config):
     # Given — metrics.k8s.io answers plain dicts, cpu in nanocores and memory in Ki
     metrics = {
-        'nodes': {'items': [{'metadata': {'name': 'node-a'}, 'usage': {'cpu': '1500000000n', 'memory': '2000Ki'}}]},
         'pods': {'items': [{'metadata': {'name': 'web-1', 'namespace': 'shop'}, 'containers': [
             {'name': 'app', 'usage': {'cpu': '100m', 'memory': '1000Ki'}},
             {'name': 'side', 'usage': {'cpu': '20000000n', 'memory': '24Ki'}}]}]},
@@ -252,7 +251,6 @@ def test_should_return_usage_from_metrics_server(client, config):
 
     # Then — millicores and decimal kB, a pod summed over its containers
     assert usage == {'available': True, 'reason': None,
-                     'nodes': {'node-a': {'cpu': 1500, 'memory': 2048.0}},
                      'pods': {'shop/web-1': {'cpu': 120, 'memory': 1048.576}}}
 
 
@@ -267,7 +265,7 @@ def test_usage_is_unavailable_when_metrics_server_cannot_be_read(client, config,
     usage = K8sClient('prod').get_usage()
 
     # Then
-    assert usage['available'] is False and usage['nodes'] == {} and usage['pods'] == {}
+    assert usage['available'] is False and usage['pods'] == {}
     assert str(status) in usage['reason'] and hint in usage['reason']
 
 
@@ -293,4 +291,4 @@ def test_usage_names_the_api_reason_for_an_unmapped_status(client, config):
     usage = K8sClient('prod').get_usage()
 
     # Then — still unavailable, not a 500 from /usage
-    assert usage == {'available': False, 'reason': 'metrics.k8s.io answered 500: Internal Server Error', 'nodes': {}, 'pods': {}}
+    assert usage == {'available': False, 'reason': 'metrics.k8s.io answered 500: Internal Server Error', 'pods': {}}

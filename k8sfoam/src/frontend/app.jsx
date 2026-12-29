@@ -9,21 +9,22 @@ const { findingInfo, FINDING_ORDER, PodAuditBadge } = window.k8sPodAudit;
 const { QOS_INFO, QOS_ORDER, NEUTRAL_HUE } = window.k8sQos;
 const { GROUP_MODES, groupMode, groupNodes } = window.k8sTopology;
 const { nodeCost, fmtUsd } = window.k8sCost;
+const { costBreakdown } = window.k8sPodCost;
 const {
   isBytes, isDevice, resourceMeta, nodeCap, nodeUsed, detectResources, fmtMem, fmtValue, unitOf, fragmentation,
   metricValue, podUsage, USAGE_BANDS,
 } = window.k8sResources;
-const { usageRows, usageTotals } = window.k8sUsage;
+const { usageRows, usageTotals, capacitySplit } = window.k8sUsage;
 const { DeltaView } = window.k8sDelta;
 const { ScatterView } = window.k8sScatter;
 const {
-  FitModal, DrainButton, DrainReport, ConsolidationModal, ReplicasModal, PendingModal, drainSimulation,
+  FitModal, DrainButton, DrainReport, OutageModal, ConsolidationModal, RightsizingModal, ReplicasModal, PendingModal, drainSimulation,
   scalableWorkload,
 } = window.k8sSimulate;
 const { AdvisorModal, AssistantModal } = window.k8sAdvisor;
 
 const SIM_KINDS = {
-  fit: "Fit simulation", drain: "Drain simulation", consolidation: "Consolidation", replicas: "Replica simulation",
+  fit: "Fit simulation", drain: "Drain simulation", outage: "Outage simulation", consolidation: "Consolidation", rightsizing: "Right-sizing", replicas: "Replica simulation",
   pending: "Pending pods",
 };
 const { readHash, writeHash } = window.k8sUrlState;
@@ -132,8 +133,8 @@ function toGhostNodes(sim, offset) {
 
 // GET /usage as the views' lookup: memory converted from kB to MiB like the requests.
 function toUsage(payload) {
-  const conv = m => Object.fromEntries(Object.entries(m || {}).map(([k, v]) => [k, { cpu: v.cpu, mem: kbToMib(v.memory) }]));
-  return { available: !!payload.available, reason: payload.reason || null, nodes: conv(payload.nodes), pods: conv(payload.pods) };
+  const pods = Object.fromEntries(Object.entries(payload.pods || {}).map(([k, v]) => [k, { cpu: v.cpu, mem: kbToMib(v.memory) }]));
+  return { available: !!payload.available, reason: payload.reason || null, pods };
 }
 
 function toNode(n, idx) {
@@ -159,6 +160,10 @@ function toNode(n, idx) {
       findings: p.findings || [],
       // Controlling workload { kind, name }; null for naked pods and old data.
       owner: p.owner || null,
+      // null on snapshots from versions without it; the live backend sends 0 for none.
+      priority: p.priority ?? null,
+      priorityClass: p.priorityClass || null,
+      preemptionPolicy: p.preemptionPolicy || null,
       // Effective request (what the scheduler reserves) — init containers
       // run sequentially, so this is max(sum regular, max init), not a sum.
       cpu: p.cpu || 0,
@@ -251,11 +256,14 @@ function App() {
   // previews one, so a pinned selection always wins over the pointer.
   const [selectedWorkload, setSelectedWorkload] = useState(initial.workload);
   const [hoveredWorkload, setHoveredWorkload] = useState(null);
-  // Latest fit, drain, consolidation or replica simulation: { kind, summary, ok, verdicts: Map<node, verdict> }.
+  // Latest fit, drain, outage, consolidation or replica simulation: { kind, summary, ok, verdicts: Map<node, verdict> }.
   // Its verdicts outline nodes in both views until cleared.
   const [sim, setSim] = useState(null);
   const [fitOpen, setFitOpen] = useState(false);
+  // Topology group whose loss is simulated, { by, value, mode }; null while closed.
+  const [outageGroup, setOutageGroup] = useState(null);
   const [consolidationOpen, setConsolidationOpen] = useState(false);
+  const [rightsizingOpen, setRightsizingOpen] = useState(false);
   const [replicasOpen, setReplicasOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   // AI advisor: {enabled, model} from the server, null until known or when it fails.
@@ -621,6 +629,8 @@ function App() {
     }
     return c;
   }, [nodes]);
+  // The same money per namespace and workload; null when no node has a price.
+  const breakdown = useMemo(() => costBreakdown(nodes), [nodes]);
 
   // Live updates. The browser reconnects a dropped stream by itself; it gives
   // up (CLOSED) only when the server refuses it, e.g. a 404 under --no-watch.
@@ -658,18 +668,18 @@ function App() {
   }, [refreshInterval, contexts.length, liveStatus, !!snapshot]);
 
   const usageView = USAGE_VIEWS.includes(view);
-  // Live usage: read once per context so the tabs know whether metrics-server
-  // answers, then every USAGE_POLL_MS while Delta or Scatter is shown. Not on every data reload:
-  // a busy cluster reloads up to once a second, metrics-server refreshes every ~15 s.
+  // Live usage: read every USAGE_POLL_MS while Delta or Scatter is shown, and dropped on
+  // leaving them so a return never shows old numbers. Not on every data reload: a busy
+  // cluster reloads up to once a second, metrics-server refreshes every ~15 s.
   useEffect(() => {
-    if (!ctxName || snapshot) return;
+    if (!ctxName || snapshot || !usageView) return;
     let stale = false;
     const fetchUsage = () => api.usage(ctxName)
       .then(u => { if (!stale) setUsage({ ...toUsage(u), ctx: ctxName }); })
       .catch(err => { if (!stale) setUsage({ available: false, reason: err.message || String(err), ctx: ctxName }); });
     fetchUsage();
-    const id = usageView && !api.isStatic ? setInterval(fetchUsage, USAGE_POLL_MS) : null;
-    return () => { stale = true; if (id) clearInterval(id); };
+    const id = !api.isStatic ? setInterval(fetchUsage, USAGE_POLL_MS) : null;
+    return () => { stale = true; if (id) clearInterval(id); setUsage(null); };
   }, [ctxName, usageView, !!snapshot]);
   // Why Delta and Scatter have nothing to compare, or null when they can. Snapshots carry no usage.
   const usageBlocked = snapshot || diff ? "Live only: snapshots carry no usage"
@@ -704,7 +714,9 @@ function App() {
       setHoveredWorkload(null);
       setSim(null);
       setFitOpen(false);
+      setOutageGroup(null);
       setConsolidationOpen(false);
+      setRightsizingOpen(false);
       setReplicasOpen(false);
       setPendingOpen(false);
       setAdvisorOpen(false);
@@ -931,9 +943,9 @@ function App() {
         qosBreakdown={qosBreakdown}
         colorBy={colorBy} setColorBy={setColorBy}
         groupBy={groupBy} setGroupBy={setGroupBy}
-        topology={topology}
+        topology={topology} onOutage={snapshot ? null : setOutageGroup}
         query={query} setQuery={setQuery}
-        cost={cost} pricing={pricing}
+        cost={cost} pricing={pricing} breakdown={breakdown} pendingPods={snapshot ? snapshot.pendingPods : pendingPods}
         advisor={advisor} advice={ctxAdvice} onAdvisor={openAdvisor} onAssistant={() => setAssistantOpen(true)}
         error={error}
       />
@@ -994,6 +1006,7 @@ function App() {
           canExport={nodes.length > 0}
           onFit={() => setFitOpen(true)}
           onConsolidation={() => setConsolidationOpen(true)}
+          onRightsizing={() => setRightsizingOpen(true)}
           onReplicas={() => setReplicasOpen(true)}
           pendingPods={snapshot ? 0 : pendingPods}
           onPending={() => setPendingOpen(true)}
@@ -1002,10 +1015,10 @@ function App() {
         {/* Active simulation — explains the green/red node outlines. A strip,
             not a header chip: the header title has no room left at laptop widths. */}
         {sim && (
-          <div className={`sim-strip ${sim.ok ? "sim-strip-ok" : "sim-strip-fail"}`}>
+          <div className={`sim-strip sim-strip-${sim.tone}`}>
             <span className="sim-strip-kind">{SIM_KINDS[sim.kind]}</span>
             <span>{sim.summary}</span>
-            {sim.kind === "consolidation" ? (
+            {sim.kind === "consolidation" || sim.kind === "rightsizing" ? (
               <span className="sim-strip-legend">
                 <span className="sim-badge sim-badge-drained" title="Removed by the plan">drained</span>
                 <span className="sim-badge sim-badge-ok" title="Takes the removed nodes' pods">fits</span>
@@ -1014,8 +1027,9 @@ function App() {
             ) : (
               <span className="sim-strip-legend">
                 <span className="sim-badge sim-badge-ok">fits</span>
-                {sim.kind !== "pending" && <span className="sim-badge sim-badge-fail">no fit</span>}
+                {sim.kind !== "pending" && sim.kind !== "outage" && <span className="sim-badge sim-badge-fail">no fit</span>}
                 {sim.kind === "drain" && <span className="sim-badge sim-badge-drained">drained</span>}
+                {sim.kind === "outage" && <span className="sim-badge sim-badge-lost">lost</span>}
               </span>
             )}
             {sim.hypothetical && sim.hypothetical.length > 0 && (
@@ -1028,7 +1042,7 @@ function App() {
         )}
 
         {usageStrip && (
-          <UsageStrip nodes={nodes} rows={queryRows} metric={metric} memUnit={memUnit}
+          <UsageStrip nodes={nodes} rows={queryRows} allRows={allUsageRows} metric={metric} memUnit={memUnit}
             filter={usageFilter} setFilter={setUsageFilter} />
         )}
 
@@ -1066,7 +1080,6 @@ function App() {
               nodes={viewNodes}
               match={match}
               metric={metric}
-              memUnit={memUnit}
               hueOf={hueOf}
               colorBy={colorBy}
               groupBy={groupBy}
@@ -1099,9 +1112,19 @@ function App() {
           onSimulation={setSim} onClose={() => setPendingOpen(false)} />
       )}
 
+      {outageGroup && (
+        <OutageModal ctx={ctxName} group={outageGroup} memUnit={memUnit} fmtMem={fmtMem}
+          onSimulation={setSim} onClose={() => setOutageGroup(null)} />
+      )}
+
       {consolidationOpen && (
-        <ConsolidationModal ctx={ctxName} memUnit={memUnit} fmtMem={fmtMem}
+        <ConsolidationModal ctx={ctxName} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem}
           onSimulation={setSim} onClose={() => setConsolidationOpen(false)} />
+      )}
+
+      {rightsizingOpen && (
+        <RightsizingModal ctx={ctxName} nodes={nodes} memUnit={memUnit} fmtMem={fmtMem}
+          onSimulation={setSim} onClose={() => setRightsizingOpen(false)} />
       )}
 
       {replicasOpen && workloadStats && workloadStats.scalable && (
@@ -1161,7 +1184,7 @@ function Sidebar({
   open, onToggle, view, setView, zoom, setZoom, metric, setMetric, metrics, totals, memUnit, setMemUnit,
   refreshInterval, setRefreshInterval, liveMode, setLiveMode, liveStatus,
   contexts, contextIdx, setContextIdx, doRefresh, refreshing, lastRefresh, nodeCount, health,
-  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, query, setQuery, cost, pricing,
+  audit, qosBreakdown, colorBy, setColorBy, groupBy, setGroupBy, topology, onOutage, query, setQuery, cost, pricing, breakdown, pendingPods,
   advisor, advice, onAdvisor, onAssistant, error, snapshot, diff, baseline, onEndCompare
 }) {
   const is3d = view === "3d";
@@ -1389,6 +1412,8 @@ function Sidebar({
         </div>
       )}
 
+      {breakdown && <CostPanel breakdown={breakdown} pendingPods={pendingPods} query={query} setQuery={setQuery} />}
+
       {/* Capacity per zone / pool, so an imbalance reads without hovering. A
           row toggles its zone:/pool:/… query; the unlabelled group has no
           token to toggle. */}
@@ -1402,17 +1427,27 @@ function Sidebar({
             {topology.map(g => {
               const on = !!g.token && query.trim() === g.token;
               return (
-                <button key={g.label} className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
-                  disabled={!g.token}
-                  title={`${g.items.length} node${g.items.length === 1 ? "" : "s"} · CPU ${pct(g.cpuUtil)} · Memory ${pct(g.memUtil)}`
-                    + (g.priced ? ` · ${fmtUsd(g.cost)}/mo, ${fmtUsd(g.idleCost)} idle` : "")}
-                  onClick={() => g.token && setQuery(on ? "" : g.token)}>
-                  <span className="health-name">{g.label}</span>
-                  <span className="topo-util" style={{ color: utilColor(g.cpuUtil) }}>{pct(g.cpuUtil)}</span>
-                  <span className="topo-util" style={{ color: utilColor(g.memUtil) }}>{pct(g.memUtil)}</span>
-                  {cost.priced > 0 && <span className="topo-cost">{g.priced ? fmtUsd(g.cost) : "—"}</span>}
-                  <span className="health-count">{g.items.length}</span>
-                </button>
+                <div key={g.label} className="topo-line">
+                  <button className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
+                    disabled={!g.token}
+                    title={`${g.items.length} node${g.items.length === 1 ? "" : "s"} · CPU ${pct(g.cpuUtil)} · Memory ${pct(g.memUtil)}`
+                      + (g.priced ? ` · ${fmtUsd(g.cost)}/mo, ${fmtUsd(g.idleCost)} idle` : "")}
+                    onClick={() => g.token && setQuery(on ? "" : g.token)}>
+                    <span className="health-name">{g.label}</span>
+                    <span className="topo-util" style={{ color: utilColor(g.cpuUtil) }}>{pct(g.cpuUtil)}</span>
+                    <span className="topo-util" style={{ color: utilColor(g.memUtil) }}>{pct(g.memUtil)}</span>
+                    {cost.priced > 0 && <span className="topo-cost">{g.priced ? fmtUsd(g.cost) : "—"}</span>}
+                    <span className="health-count">{g.items.length}</span>
+                  </button>
+                  {onOutage && (g.labelled ? (
+                    <button className="topo-loss" title="Simulate loss: what happens to the pods if all these nodes vanish at once?"
+                      aria-label={`Simulate loss of ${groupMode(groupBy).label.toLowerCase()} ${g.label}`}
+                      onClick={() => onOutage({ by: groupMode(groupBy).field, value: g.key, mode: groupMode(groupBy).label })}>
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6"
+                        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 1.5 L3.5 9 H7.5 L6.5 14.5 L12.5 6.5 H8.5 Z" /></svg>
+                    </button>
+                  ) : <span className="topo-loss" />)}
+                </div>
               );
             })}
           </div>
@@ -1492,6 +1527,60 @@ function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+// Who the monthly cost goes to. A row toggles its ns: / workload: query; idle
+// capacity is its own line and belongs to nobody.
+function CostPanel({ breakdown, pendingPods, query, setQuery }) {
+  const [by, setBy] = useState("namespaces");
+  const rows = breakdown[by];
+  const TOP = 10;
+  const share = v => v / (breakdown.monthly || 1);
+  // Bars are relative to the dearest row; as a share of a big cluster they would all be slivers.
+  const top = (rows[0] && rows[0].monthly) || 1;
+  const unpriced = [
+    breakdown.unpriced > 0 && `${breakdown.unpriced} on nodes without a price`,
+    pendingPods > 0 && `${pendingPods} pending`,
+  ].filter(Boolean);
+  return (
+    <div className="sidebar-section">
+      <div className="section-label">
+        <span>Cost by {by === "namespaces" ? "namespace" : "workload"}</span>
+        <span className="section-value">{rows.length}</span>
+      </div>
+      <div className="seg seg-2">
+        <button className={by === "namespaces" ? "seg-on" : ""} onClick={() => setBy("namespaces")}>Namespace</button>
+        <button className={by === "workloads" ? "seg-on" : ""} onClick={() => setBy("workloads")}>Workload</button>
+      </div>
+      <div className="health-rows">
+        {rows.slice(0, TOP).map(g => {
+          const on = !!g.token && query.trim() === g.token;
+          return (
+            <button key={g.key} className={`health-row topo-row ${g.token ? "audit-row" : "topo-none"} ${on ? "audit-on" : ""}`}
+              disabled={!g.token}
+              title={`${g.key || g.label} · ${g.monthly === null ? "no price" : `${fmtUsd(g.monthly, 2)}/mo, ${pct(share(g.monthly))} of the cluster`}`
+                + ` · ${g.pods} pod${g.pods === 1 ? "" : "s"}${g.unpriced > 0 ? `, ${g.unpriced} not priced` : ""}`}
+              onClick={() => setQuery(on ? "" : g.token)}>
+              <span className="health-name">{g.label}</span>
+              <span className="stat-bar cost-share"><span className="stat-bar-fill" style={{ width: `${((g.monthly || 0) / top) * 100}%` }} /></span>
+              <span className="topo-cost">{g.monthly === null ? "—" : fmtUsd(g.monthly)}</span>
+              <span className="health-count">{g.pods}</span>
+            </button>
+          );
+        })}
+        <div className="health-row cost-idle" title="Capacity no pod requests. Not charged to any namespace or workload">
+          <span className="health-name">Idle (unrequested) · {pct(share(breakdown.idle))}</span>
+          <span className="topo-cost">{fmtUsd(breakdown.idle)}</span>
+          <span className="health-count">—</span>
+        </div>
+      </div>
+      {rows.length > TOP && <div className="seg-note">{rows.length - TOP} more not shown</div>}
+      <div className="seg-note">
+        $/mo · pods. Whole cluster, not the current query.
+        {unpriced.length > 0 && ` Pods not priced: ${unpriced.join(", ")}.`}
+      </div>
+    </div>
   );
 }
 
@@ -1629,7 +1718,7 @@ function ResourceMenu({ metrics, metric, setMetric, totals, memUnit }) {
 function Header({
   metric, nodes, view, setView, totals, query, setQuery, match, memUnit, contexts, contextIdx, snapshot,
   onMenu, onRefresh, refreshing, liveStatus, workload, onClearWorkload, onExport, canExport,
-  onFit, onConsolidation, onReplicas, pendingPods, onPending,
+  onFit, onConsolidation, onRightsizing, onReplicas, pendingPods, onPending,
 }) {
   const [hintOpen, setHintOpen] = useState(false);
   const cpuPct = totals.cpuUsed / (totals.cpuCap || 1);
@@ -1744,6 +1833,15 @@ function Header({
             <rect x="1.5" y="3.5" width="6" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
             <rect x="9.5" y="3.5" width="5" height="9" rx="1.5" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.2 1.6" />
             <path d="M11 8 H5.5 M7.2 6.3 L5.5 8 L7.2 9.7" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button className="icon-btn" onClick={onRightsizing} disabled={!canExport || !!snapshot}
+          title={snapshot ? liveOnly : "What if requests matched usage?"} aria-label="What if requests matched usage?">
+          {/* A dashed request box shrinking to the solid usage inside — "right-size". */}
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+            <rect x="2" y="2" width="12" height="12" rx="2" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.4 1.6" />
+            <rect x="2" y="8" width="6" height="6" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M12 4 L8.8 7.2 M8.8 4.8 V7.2 H11.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
         <ExportMenu is3d={is3d} canExport={canExport} snapshot={!!snapshot} onExport={onExport} />
@@ -1920,17 +2018,15 @@ function Stat({ label, value, unit, pct, className = "" }) {
 
 /* ─────────── Requests vs usage strip ─────────── */
 
-// Where the metric's capacity goes (in use / reserved but idle / free) and the
+// Where the metric's capacity goes (in use / reserved but idle / other pods / free) and the
 // pods per usage ÷ request band. A band chip narrows Delta and Scatter to that band.
-function UsageStrip({ nodes, rows, metric, memUnit, filter, setFilter }) {
+function UsageStrip({ nodes, rows, allRows, metric, memUnit, filter, setFilter }) {
   const s = useMemo(() => {
     const t = usageTotals(rows);
-    t.cap = nodes.reduce((sum, n) => sum + nodeCap(n, metric), 0);
-    return t;
-  }, [nodes, rows, metric]);
-  // Idle per pod, as the Delta card sums it; free is what neither usage nor idle requests take.
-  const idle = s.idle;
-  const free = Math.max(0, s.cap - s.used - s.idle);
+    const cap = nodes.reduce((sum, n) => sum + nodeCap(n, metric), 0);
+    return { ...t, cap, ...capacitySplit(cap, t, allRows) };
+  }, [nodes, rows, allRows, metric]);
+  const { idle, other, free } = s;
   const f = v => fmtValue(v, metric, memUnit);
   const unit = unitOf(metric, memUnit);
   const word = metric === "cpu" ? "CPU" : "memory";
@@ -1946,10 +2042,12 @@ function UsageStrip({ nodes, rows, metric, memUnit, filter, setFilter }) {
         </div>
       </div>
       <div className="usage-bar" role="img"
-        aria-label={`${f(s.used)} ${unit} in use, ${f(idle)} reserved but idle, ${f(free)} free`}>
+        aria-label={`${f(s.used)} ${unit} in use, ${f(idle)} reserved but idle, ${other > 0 ? `${f(other)} held by other pods, ` : ""}${f(free)} free`}>
         <i className="is-used" style={{ flex: `${s.used} 0 0` }} title={`In use: ${f(s.used)} ${unit}${share(s.used)}`} />
         <i className="is-idle" style={{ flex: `${idle} 0 0` }}
           title={`Reserved but idle: ${f(idle)} ${unit}${share(idle)}. Requested, not used; reclaimable.`} />
+        {other > 0 && <i className="is-other" style={{ flex: `${other} 0 0` }}
+          title={`Other pods: ${f(other)} ${unit}${share(other)}. Hidden by the query, or no usage reported yet.`} />}
         <i className="is-free" style={{ flex: `${free} 0 0` }} title={`Free: ${f(free)} ${unit}${share(free)}. Neither in use nor reserved.`} />
       </div>
       <div className="usage-row">
@@ -2172,6 +2270,15 @@ function FocusOverlay({ node, nodes, onClose, metric, memUnit, ctx, onSimulation
                             {resourceMeta(name).short} {fmtValue(v, name, memUnit)}{resourceMeta(name).kind === "bytes" ? ` ${memUnit}` : ""}
                           </span>
                         ))}
+                      </div>
+                    )}
+                    {window.k8sPriority.priorityLabel(p) && (
+                      <div className="pod-row-containers">
+                        <span className="ext-pill" title={p.preemptionPolicy === "Never"
+                          ? "Pod priority; preemptionPolicy Never: it waits for room instead of evicting others"
+                          : "Pod priority: it may evict pods of lower priority when it fits nowhere"}>
+                          priority {window.k8sPriority.priorityLabel(p)}{p.preemptionPolicy === "Never" ? " · never preempts" : ""}
+                        </span>
                       </div>
                     )}
                     {p.findings.length > 0 && (

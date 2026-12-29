@@ -73,6 +73,9 @@ class FoamTreeMapper():
             'findings': pod_findings(pod, node) + self.__workload_findings.get((pod.namespace, pod.name), []),
             'extended': dict(pod.extended or {}),
             'owner': {'kind': pod.owner_kind, 'name': pod.owner_name} if pod.owner_kind else None,
+            'priority': pod.priority or 0,
+            'priorityClass': pod.priority_class,
+            'preemptionPolicy': pod.preemption_policy,
         }
 
     def __node_usage(self, node) -> dict:

@@ -2,7 +2,9 @@
 
 The sidebar's **Cost** panel shows what the cluster's nodes cost per month at **on-demand list price**. It also shows
 how much of that pays for idle capacity. The focus overlay of a node shows the same for that node. With **Group by**
-on, the **Topology** panel adds each group's monthly cost.
+on, the **Topology** panel adds each group's monthly cost. The
+[consolidation finder](simulators.md#which-nodes-could-be-removed) says what removing nodes would save, and
+[right-sizing](simulators.md#what-if-requests-matched-usage) what better requests would add to that.
 
 Pricing never breaks the dashboard. If a price is missing, k8sfoams leaves that node out of the total, and the panel
 shows a warning row instead. Everything else works as before.
@@ -39,6 +41,29 @@ and GPUs attached to N1 nodes get a *No price* warning.
 A node's idle cost is its monthly price multiplied by the unrequested share of its **busier** resource. Take a node
 with 80% of its memory requested and 20% of its CPU requested. That node is 20% idle, not 80%. No more pods fit there
 by memory, so no pod can use its free CPU.
+
+## Cost per namespace and workload
+
+The **Cost by namespace** list in the sidebar shows who the monthly cost goes to. Switch it to **Workload** to see
+Deployments, DaemonSets, Jobs and so on. Each row shows a bar, the cost per month and the number of pods. The bar
+compares the row with the most expensive one. The tooltip gives its share of the cluster's cost. The list shows the 10 most expensive rows and says how many more there
+are.
+
+Each pod pays for its share of its node's **busier** resource, the same one that sets the idle cost. Take a node that
+costs $100 per month, with memory as its busier resource. A pod that requests 30% of the memory costs $30 per month.
+If requests exceed the node's capacity, the pods share the node's price in proportion to their requests. On every
+priced node, the pod costs plus the idle cost equal the node's price.
+
+- **Idle** cost has its own line. k8sfoams never spreads it over namespaces or workloads.
+- DaemonSet and system pods count like any other pod, in their own namespace.
+- A pod with no requests on a priced node costs $0.
+- Pods on nodes without a price, and pending pods, have no cost. The note under the list counts them. A row whose pods
+  all lack a price shows `—`.
+- The list covers the whole cluster. The current query does not change it.
+
+Click a row to highlight its pods. The click sets the query to `ns:<name>` or
+[`workload:<namespace>/<Kind>/<name>`](filtering.md#token-reference). Click the row again to clear it. The list is
+hidden when no node has a price. The [JSON and CSV reports](export.md#cost-in-reports) carry the same costs.
 
 ## What is not priced
 

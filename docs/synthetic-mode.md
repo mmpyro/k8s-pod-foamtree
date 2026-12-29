@@ -24,6 +24,16 @@ Each cluster is one context in the sidebar, named the way EKS and GKE name their
 
 `demo-shop` is the active context. The exact counts depend on the seed.
 
+Pods carry [priorities](simulators.md#pods-that-fit-only-by-evicting-others) through four PriorityClasses. Every other
+pod has priority 0:
+
+| PriorityClass | Value | Pods |
+| --- | --- | --- |
+| `system-node-critical` | 2000001000 | node agents in `kube-system`, such as `kube-proxy` and the CNI |
+| `system-cluster-critical` | 2000000000 | cluster DNS, metrics-server, konnectivity, Karpenter |
+| `business-critical` | 1000000 | checkout and payments, and the LLM inference on the GKE cluster |
+| `batch-low` | -100, with `preemptionPolicy: Never` | batch jobs, training jobs and the `sync` services |
+
 ## Live changes
 
 Every 10 seconds, each cluster makes one small change:
@@ -67,13 +77,16 @@ It writes the dashboard (`index.html`, `bundle.js`, `styles.css`) and a `data/` 
 | `data/contexts.json` | `GET /contexts`, plus the directory of each context |
 | `data/<context>/resources.json` | `GET /resources?context=<context>` |
 | `data/<context>/drain/<node>.json` | `GET /simulate/drain/<node>`, for every node |
+| `data/<context>/outage/<field>/<value>.json` | `GET /simulate/outage`, for every labelled topology group |
 | `data/<context>/fit/<preset>.json` | `POST /simulate/fit` for each preset pod |
+| `data/<context>/rightsizing.json` | `GET /simulate/rightsizing` at the default margin, from one usage sample |
 | `data/<context>/pending.json` | `POST /simulate/pending` without hypothetical nodes |
 | `data/fit-presets.json` | the preset pods offered by the fit simulator |
 
-The export precomputes every drain and the pending pods simulation. The fit simulator accepts any pod, so the export
-cannot compute all of its answers ahead of time. In the demo, the fit simulator offers a few presets: a small service,
-a big batch job, an in-memory cache, a GPU inference pod, a scratch-heavy worker and a node agent that tolerates every
+The export precomputes every drain, every outage and the pending pods simulation. The fit simulator accepts any pod, so
+the export cannot compute all of its answers ahead of time. In the demo, the fit simulator offers a few presets: a small
+service, a big batch job, the same job with a high priority, an in-memory cache, a GPU inference pod, a scratch-heavy
+worker and a node agent that tolerates every
 taint. The same limit applies to [hypothetical nodes](simulators.md#what-if-i-add-nodes), which the demo leaves out.
 Run `k8sfoams --synthetic` to try any other pod or node shape.
 

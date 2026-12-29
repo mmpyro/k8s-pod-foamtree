@@ -36,9 +36,11 @@ flake8: max line length 180. `bundle.js` and `docs/demo/` are generated and giti
 
 A new data source or field must work in all three.
 
-**HTTP API (`app.py` `create_app`).** `/resources[/<type>]`, `/simulate/{fit,drain,pending,consolidation,replicas}`, `/events` (SSE `changed` events, debounced, with heartbeat), `/contexts`. Request bodies are parsed/validated in `app.py` (`parse_*`); errors return plain text with 400/500, which `api.jsx` surfaces as the message.
+**HTTP API (`app.py` `create_app`).** `/resources[/<type>]`, `/simulate/{fit,drain,outage,pending,consolidation,rightsizing,replicas}`, `/events` (SSE `changed` events, debounced, with heartbeat), `/contexts`. Request bodies are parsed/validated in `app.py` (`parse_*`); errors return plain text with 400/500, which `api.jsx` surfaces as the message.
 
 **Scheduler simulation (`common/scheduler.py`).** Pure functions over DTOs that mimic kube-scheduler filtering (requests incl. extended resources, taints/tolerations, node affinity, pod (anti-)affinity, topology spread, PDBs) for the simulators. Hypothetical "extra nodes" come from request bodies.
+
+**Usage peaks (`usage_peaks.py`).** `UsageSampler` wraps the registry: every context read through `cluster()` gets a daemon thread that samples `get_usage()` into in-memory peaks per workload, which `common/rightsizing.py` turns into suggested requests. It must never touch `registry.get`, which would keep an idle cache alive.
 
 **Pricing (`pricing/`).** `PriceBook` prices nodes from `spec.providerID` + topology labels, using the bundled `prices.json.gz` and a background live refresh (`fetchers.py`, 24 h TTL). Rule: pricing never fails a request; a missing price is `None` and the UI warns. Synthetic mode uses the snapshot only (no network).
 

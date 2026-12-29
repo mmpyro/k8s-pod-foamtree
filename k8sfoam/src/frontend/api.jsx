@@ -53,8 +53,16 @@ const serverApi = {
     const url = `/simulate/drain/${encodeURIComponent(nodeName)}${contextParam(ctx)}`;
     return extraNodes.length ? postJson(url, { extraNodes }) : apiFetch(url).then(readJson);
   },
+  // Loses every node whose topology fact `by` (zone, nodePool, …) is `value`.
+  outage: (ctx, by, value) => apiFetch(
+    `/simulate/outage?by=${by}&value=${encodeURIComponent(value)}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
+  ).then(readJson),
   pending: (ctx, extraNodes = []) => postJson(`/simulate/pending${contextParam(ctx)}`, { extraNodes }),
   consolidation: ctx => apiFetch(`/simulate/consolidation${contextParam(ctx)}`).then(readJson),
+  // `margin` is the percent added on top of each workload's peak usage.
+  rightsizing: (ctx, margin) => apiFetch(
+    `/simulate/rightsizing?margin=${encodeURIComponent(margin)}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
+  ).then(readJson),
   replicas: (ctx, workload, count) => apiFetch(
     `/simulate/replicas/${workloadPath(workload)}?count=${count}${ctx ? `&context=${encodeURIComponent(ctx)}` : ""}`,
   ).then(readJson),
@@ -100,30 +108,13 @@ const serverApi = {
 const CUSTOM_FIT = "The demo only has answers for the presets. To try any pod, run k8sfoams --synthetic locally.";
 // Shown when a simulation asks for nodes the cluster does not have.
 const EXTRA_NODES = "The demo has no answers with hypothetical nodes. To add nodes, run k8sfoams --synthetic locally.";
+// The demo stores one right-sizing answer per cluster, at the default margin.
+const FIXED_MARGIN = "The demo only has the answer for a 20 % margin. To try another, run k8sfoams --synthetic locally.";
 const ADVISOR_OFF = "The demo has no AI advisor. Run k8sfoams with OPENAI_API_KEY set to try it.";
 const withoutExtra = (extraNodes, answer) => ((extraNodes || []).length
   ? Promise.reject(new Error(EXTRA_NODES)) : answer());
 
-// The demo stores one replica run with the most copies the server allows. Each
-// copy only sees the ones placed before it, so the run for `count` is its first
-// `count` placements. Per-node reasons describe the end of the stored run; they
-// are only read when the result does not fit, and then both runs end alike.
-function firstReplicas(result, count) {
-  if (count >= result.requested) return result;
-  const placements = result.placements.slice(0, count);
-  const fits = placements.length === count;
-  const placed = {};
-  for (const node of placements) placed[node] = (placed[node] || 0) + 1;
-  return {
-    ...result,
-    requested: count,
-    placed: placements.length,
-    fits,
-    placements,
-    nodes: result.nodes.map(v => ({ ...v, replicas: placed[v.node] || 0 })),
-    pending: fits ? [] : result.pending,
-  };
-}
+// The demo stores one replica run with the most copies the server allows; priority.js cuts it down.
 
 // Relative URLs, so the site works under any path (/k8s-pod-foamtree/demo/ on GitHub Pages).
 function staticApi(base) {
@@ -141,6 +132,7 @@ function staticApi(base) {
   return {
     isStatic: true,
     noExtraNodes: EXTRA_NODES,
+    fixedMargin: FIXED_MARGIN,
     contexts: () => contexts().then(all => all.map(({ context, active }) => ({ context, active }))),
     resources: ctx => file(ctx, "resources.json"),
     usage: ctx => file(ctx, "usage.json"),
@@ -149,11 +141,14 @@ function staticApi(base) {
       : Promise.reject(new Error(CUSTOM_FIT)))),
     drain: (ctx, nodeName, extraNodes) => withoutExtra(extraNodes,
       () => file(ctx, `drain/${encodeURIComponent(nodeName)}.json`, `Node ${nodeName} not found`)),
+    outage: (ctx, by, value) => file(ctx, `outage/${by}/${encodeURIComponent(value)}.json`,
+      `No node with ${by} ${value}`),
     pending: (ctx, extraNodes) => withoutExtra(extraNodes, () => file(ctx, "pending.json")),
     consolidation: ctx => file(ctx, "consolidation.json"),
+    rightsizing: (ctx, margin) => (Number(margin) === 20 ? file(ctx, "rightsizing.json") : Promise.reject(new Error(FIXED_MARGIN))),
     replicas: (ctx, workload, count) => file(ctx, `replicas/${workloadPath(workload)}.json`,
       `Workload ${workload.namespace}/${workload.kind}/${workload.name} not found`)
-      .then(result => firstReplicas(result, count)),
+      .then(result => window.k8sPriority.firstReplicas(result, count)),
     events: () => null,
     fitPresets: () => fetch(`${base}fit-presets.json`).then(readJson),
     // No server, no LLM: the advisor panel stays hidden in the demo.

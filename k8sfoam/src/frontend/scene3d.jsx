@@ -788,6 +788,7 @@ function Scene3D({
     // Simulation verdicts recolour the plate rim and outer glow, like the 2D outline.
     const simColor = {
       ok: hex(token("--ok", "#10b981")), fail: hex(token("--danger", "#ef4444")), drained: hex(token("--text-soft", "#6b7388")),
+      lost: hex(token("--text-soft", "#6b7388")),
     };
     w.recolor = () => {
       if (!w.meshes) return;
@@ -964,6 +965,7 @@ function SceneTooltip({ tip, memUnit, fmtMem }) {
       <div className="cube-tip-foot">
         {p.containers.length} container{p.containers.length === 1 ? "" : "s"}
         {p.qos && ` · ${p.qos}`}
+        {window.k8sPriority.priorityLabel(p) && ` · priority ${window.k8sPriority.priorityLabel(p)}`}
       </div>
       {p.findings.length > 0 && (
         <div className="cube-tip-audit">

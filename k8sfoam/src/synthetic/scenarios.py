@@ -25,12 +25,13 @@ def _daemonsets(m: ClusterModel, names: Tuple[str, ...]) -> None:
     catalog = {
         'aws-node': Workload('kube-system', 'aws-node', 'DaemonSet', [
             Container('aws-node', cpu='25m', memory='64Mi'),
-            Container('aws-eks-nodeagent', cpu='25m', memory='64Mi')]),
+            Container('aws-eks-nodeagent', cpu='25m', memory='64Mi')], priority_class='system-node-critical'),
         'kube-proxy': Workload('kube-system', 'kube-proxy', 'DaemonSet', [
-            Container('kube-proxy', cpu='100m', memory='128Mi')]),
+            Container('kube-proxy', cpu='100m', memory='128Mi')], priority_class='system-node-critical'),
         'ebs-csi-node': Workload('kube-system', 'ebs-csi-node', 'DaemonSet', [
             Container('ebs-plugin', cpu='10m', memory='40Mi', memory_limit='256Mi'),
-            Container('node-driver-registrar', cpu='10m', memory='40Mi', memory_limit='256Mi')]),
+            Container('node-driver-registrar', cpu='10m', memory='40Mi', memory_limit='256Mi')],
+            priority_class='system-node-critical'),
         'node-exporter': Workload('monitoring', 'node-exporter', 'DaemonSet', [
             Container('node-exporter', cpu='100m', memory='64Mi', memory_limit='128Mi')]),
         'fluent-bit': Workload('logging', 'fluent-bit', 'DaemonSet', [
@@ -39,10 +40,12 @@ def _daemonsets(m: ClusterModel, names: Tuple[str, ...]) -> None:
             Container('agent', cpu='200m', memory='256Mi', memory_limit='512Mi'),
             Container('trace-agent', cpu='100m', memory='128Mi', memory_limit='256Mi')]),
         'gke-metadata-server': Workload('kube-system', 'gke-metadata-server', 'DaemonSet', [
-            Container('gke-metadata-server', cpu='100m', memory='100Mi', cpu_limit='100m', memory_limit='100Mi')]),
+            Container('gke-metadata-server', cpu='100m', memory='100Mi', cpu_limit='100m', memory_limit='100Mi')],
+            priority_class='system-node-critical'),
         'fluentbit-gke': Workload('kube-system', 'fluentbit-gke', 'DaemonSet', [
             Container('fluentbit', cpu='50m', memory='100Mi', memory_limit='250Mi'),
-            Container('fluentbit-gke', cpu='50m', memory='100Mi', memory_limit='250Mi')]),
+            Container('fluentbit-gke', cpu='50m', memory='100Mi', memory_limit='250Mi')],
+            priority_class='system-node-critical'),
     }
     for name in names:
         w = catalog[name]
@@ -74,7 +77,8 @@ def shop(seed: int = DEFAULT_SEED) -> ClusterModel:
     _daemonsets(m, ('aws-node', 'kube-proxy', 'ebs-csi-node', 'node-exporter', 'fluent-bit'))
 
     on_system = {'node_selector': {'eks.amazonaws.com/nodegroup': 'system'},
-                 'tolerations': [{'key': 'CriticalAddonsOnly', 'operator': 'Exists'}]}
+                 'tolerations': [{'key': 'CriticalAddonsOnly', 'operator': 'Exists'}],
+                 'priority_class': 'system-cluster-critical'}
     m.deploy(_web('kube-system', 'coredns', 2, '100m', '70Mi', '170Mi', **on_system))
     m.deploy(_web('kube-system', 'metrics-server', 1, '100m', '200Mi', '400Mi', **on_system))
     m.deploy(_web('ingress-nginx', 'ingress-nginx-controller', 3, '500m', '512Mi', '1Gi'))
@@ -99,10 +103,10 @@ def shop(seed: int = DEFAULT_SEED) -> ClusterModel:
     m.deploy(_web('storefront-staging', 'web', 2, '100m', '256Mi', '512Mi', labels={**frontend, 'env': 'staging'}))
 
     m.deploy(Workload('checkout', 'checkout-api', 'Deployment', [_guaranteed('checkout-api', '500m', '1Gi')],
-                      replicas=3))
+                      replicas=3, priority_class='business-critical'))
     # Every replica pinned to one zone: a zone outage takes payments down (spof-zone).
     m.deploy(Workload('checkout', 'payments', 'Deployment', [_guaranteed('payments', '500m', '1Gi')], replicas=3,
-                      node_selector={ZONE: zones[0]}))
+                      node_selector={ZONE: zones[0]}, priority_class='business-critical'))
     m.deploy(_web('orders', 'orders-api', 4, '500m', '1Gi', '2Gi'))
     m.deploy(Workload('orders', 'kafka', 'StatefulSet', [
         Container('kafka', cpu='2', memory='8Gi', cpu_limit='2', memory_limit='8Gi')], replicas=3))
@@ -134,9 +138,10 @@ def shop(seed: int = DEFAULT_SEED) -> ClusterModel:
         node_selector={'eks.amazonaws.com/nodegroup': 'analytics'},
         tolerations=[{'key': 'dedicated', 'operator': 'Equal', 'value': 'analytics', 'effect': 'NoSchedule'}]))
     m.deploy(Workload('batch', 'report-generator', 'Job', [Container('report', cpu='2', memory='4Gi',
-                                                                     memory_limit='4Gi')]))
+                                                                     memory_limit='4Gi')],
+                      priority_class='batch-low'))
     m.deploy(Workload('batch', 'nightly-etl', 'Job', [Container('etl', cpu='1', memory='2Gi', memory_limit='3Gi')],
-                      replicas=3))
+                      replicas=3, priority_class='batch-low'))
 
     # A handful of small services whose sizes come from the seed.
     for name in ('reviews', 'wishlist', 'shipping', 'inventory', 'pricing', 'loyalty', 'coupons', 'returns'):
@@ -152,11 +157,12 @@ def shop(seed: int = DEFAULT_SEED) -> ClusterModel:
     # almost empty m5.2xlarge, which one more node of the general pool would be;
     # nothing runs arm64; the import waits for Kueue to admit it.
     m.deploy(Workload('batch', 'quarterly-backfill', 'Job', [
-        Container('backfill', cpu='7', memory='24Gi', memory_limit='24Gi')], keep_pending=True))
+        Container('backfill', cpu='7', memory='24Gi', memory_limit='24Gi')], keep_pending=True,
+        priority_class='batch-low'))
     m.deploy(_web('storefront', 'web-arm-canary', 1, '250m', '512Mi', '1Gi',
                   node_selector={'kubernetes.io/arch': 'arm64'}, keep_pending=True))
     m.deploy(Workload('batch', 'catalog-import', 'Job', [Container('import', cpu='1', memory='2Gi', memory_limit='2Gi')],
-                      scheduling_gates=['kueue.x-k8s.io/admission']))
+                      scheduling_gates=['kueue.x-k8s.io/admission'], priority_class='batch-low'))
 
     m.cordon(general[3])
     m.set_condition(spot[1], 'MemoryPressure', True)
@@ -180,10 +186,11 @@ def ml(seed: int = DEFAULT_SEED) -> ClusterModel:
     for model in ('nvidia-tesla-a100', 'nvidia-l4'):
         m.deploy(Workload('kube-system', f'nvidia-gpu-device-plugin-{model.split("-")[-1]}', 'DaemonSet', [
             Container('nvidia-gpu-device-plugin', cpu='50m', memory='50Mi', memory_limit='50Mi')],
-            node_selector={accelerator: model}, tolerations=list(TOLERATE_ALL)))
+            node_selector={accelerator: model}, tolerations=list(TOLERATE_ALL), priority_class='system-node-critical'))
 
-    m.deploy(_web('kube-system', 'kube-dns', 2, '100m', '70Mi', '210Mi'))
-    m.deploy(_web('kube-system', 'konnectivity-agent', 3, '10m', '30Mi', '125Mi'))
+    m.deploy(_web('kube-system', 'kube-dns', 2, '100m', '70Mi', '210Mi', priority_class='system-cluster-critical'))
+    m.deploy(_web('kube-system', 'konnectivity-agent', 3, '10m', '30Mi', '125Mi',
+                  priority_class='system-cluster-critical'))
     m.deploy(_web('mlops', 'mlflow', 1, '500m', '2Gi', '4Gi'))
     m.deploy(_web('mlops', 'airflow-scheduler', 2, '1', '2Gi', '4Gi'))
     m.deploy(_web('mlops', 'airflow-webserver', 1, '500m', '1Gi', '2Gi'))
@@ -201,7 +208,7 @@ def ml(seed: int = DEFAULT_SEED) -> ClusterModel:
     on_a100 = {accelerator: 'nvidia-tesla-a100'}
     m.deploy(Workload('ml-training', 'llm-finetune', 'Job', [
         Container('trainer', cpu='20', memory='120Gi', memory_limit='140Gi', extended={GPU: '2'})],
-        node_selector=on_a100, tolerations=list(TOLERATE_GPU)))
+        node_selector=on_a100, tolerations=list(TOLERATE_GPU), priority_class='batch-low'))
     m.deploy(Workload('ml-serving', 'embedder', 'Deployment', [
         Container('embedder', cpu='2', memory='12Gi', memory_limit='16Gi', extended={GPU: '1'})],
         node_selector=on_a100, tolerations=list(TOLERATE_GPU)))
@@ -212,10 +219,11 @@ def ml(seed: int = DEFAULT_SEED) -> ClusterModel:
     # All replicas on spot GPUs (spof-spot).
     m.deploy(Workload('ml-serving', 'llm-inference', 'Deployment', [
         Container('vllm', cpu='4', memory='16Gi', memory_limit='20Gi', extended={GPU: '1'})], replicas=3,
-        node_selector={accelerator: 'nvidia-l4'}, tolerations=list(TOLERATE_GPU)))
+        node_selector={accelerator: 'nvidia-l4'}, tolerations=list(TOLERATE_GPU), priority_class='business-critical'))
     m.deploy(_web('ml-serving', 'inference-gateway', 2, '500m', '512Mi', '1Gi'))
     m.deploy(Workload('ml-training', 'eval-runner', 'Job', [
-        Container('eval', cpu='2', memory='8Gi', memory_limit='8Gi')], replicas=4))
+        Container('eval', cpu='2', memory='8Gi', memory_limit='8Gi')], replicas=4,
+        priority_class='batch-low'))
     return m
 
 
@@ -250,6 +258,10 @@ def _platform_workload(m: ClusterModel, namespace: str, role: str) -> Workload:
     elif placement < 0.16:
         extra = {'node_selector': {'karpenter.sh/nodepool': 'memory'}}
         container.memory = container.memory_limit = '12Gi'
+    if namespace == 'payments':
+        extra['priority_class'] = 'business-critical'
+    elif role == 'sync':
+        extra['priority_class'] = 'batch-low'
     kind = 'StatefulSet' if role == 'cache' else 'Deployment'
     return Workload(namespace, f'{namespace}-{role}', kind, [container], replicas=replicas, **extra)
 
@@ -267,9 +279,9 @@ def platform(seed: int = DEFAULT_SEED) -> ClusterModel:
                         extended={GPU: '1'}))
 
     _daemonsets(m, ('aws-node', 'kube-proxy', 'ebs-csi-node', 'node-exporter', 'datadog-agent'))
-    m.deploy(_web('kube-system', 'coredns', 4, '100m', '70Mi', '170Mi'))
+    m.deploy(_web('kube-system', 'coredns', 4, '100m', '70Mi', '170Mi', priority_class='system-cluster-critical'))
     m.deploy(_web('karpenter', 'karpenter', 2, '1', '1Gi', '1Gi',
-                  node_selector={'karpenter.sh/nodepool': 'system'}))
+                  node_selector={'karpenter.sh/nodepool': 'system'}, priority_class='system-cluster-critical'))
 
     for namespace in NAMESPACES:
         for role in m.rng.sample(ROLES, m.rng.randint(4, 8)):

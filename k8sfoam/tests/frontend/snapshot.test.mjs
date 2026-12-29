@@ -47,6 +47,14 @@ test("a current report converts back to the /resources payload exactly", () => {
   assert.deepEqual(p.containers.map(c => c.memory), [1000, 524288]);
 });
 
+test("priority is read back, and stays unknown for reports that lack it", () => {
+  const r = report();
+  const pod = () => parseReport(JSON.stringify(r), isBytes).payload.nodes[0].pods[0];
+  assert.equal(pod().priority, undefined);
+  Object.assign(r.nodes[0].pods[0], { priority: 1000, priorityClass: "high", preemptionPolicy: "Never" });
+  assert.deepEqual([pod().priority, pod().priorityClass, pod().preemptionPolicy], [1000, "high", "Never"]);
+});
+
 test("MiB to kB round trip is exact for integer kB", () => {
   const { mibToKb } = window.k8sSnapshot;
   for (const kb of [0, 1, 999, 1024, 524288, 16384000, 987654321]) assert.equal(mibToKb(kbToMib(kb)), kb);
@@ -59,6 +67,12 @@ test("a report from before schema versioning reads as version 1", () => {
   const snap = parseReport(JSON.stringify(r), isBytes);
   assert.equal(snap.version, null);
   assert.equal(snap.payload.nodes.length, 1);
+});
+
+test("the exported costs are ignored on load: the app computes them again", () => {
+  const r = report({ cost: { currency: "USD", monthly: 146, idle: 0, unpricedPods: 0, namespaces: [], workloads: [] } });
+  r.nodes[0].pods[0].monthlyCost = 9.13;
+  assert.deepEqual(parseReport(JSON.stringify(r), isBytes), parseReport(JSON.stringify(report()), isBytes));
 });
 
 test("a newer schema is refused with a message naming the versions", () => {

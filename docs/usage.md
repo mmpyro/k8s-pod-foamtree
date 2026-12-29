@@ -9,7 +9,9 @@ the sidebar compare them with the live CPU and memory usage of every pod, read f
 **Usage strip**
 
 - A strip above both tabs sums the pods on screen for the selected resource: the share of requested capacity in use,
-  and a bar of **in use**, **reserved but idle** and **free** capacity. Hover a segment for its value.
+  and a bar of **in use**, **reserved but idle** and **free** capacity. A solid
+  dark segment appears for capacity held by **other pods**: those the query hides, or with no usage reported yet.
+  Hover a segment for its value.
 - Pods fall into bands by *usage ÷ request*: **low** under 20 %, **ok** up to 85 %, **tight** up to 100 %, **over**
   above the request. A pod that requests nothing and uses something counts as over. A pod with no usage reported yet
   (a new pod, or metrics-server has not scraped it) is not counted as zero.
@@ -57,7 +59,7 @@ the sidebar compare them with the live CPU and memory usage of every pod, read f
 ## Requirements
 
 - metrics-server must run in the cluster (`kubectl top pods` works).
-- Your kubeconfig user needs `get` and `list` on `pods` and `nodes` in the `metrics.k8s.io` API group.
+- Your kubeconfig user needs `get` and `list` on `pods` in the `metrics.k8s.io` API group.
 
 When the server cannot read the metrics API, both tabs say why:
 
@@ -65,7 +67,7 @@ When the server cannot read the metrics API, both tabs say why:
 | --- | --- |
 | `404` | metrics-server is not installed |
 | `503` | metrics-server is installed but not ready |
-| `403` | RBAC does not let your user list `metrics.k8s.io` pods and nodes |
+| `403` | RBAC does not let your user list `metrics.k8s.io` pods |
 
 The rest of the dashboard works as before.
 
@@ -78,5 +80,7 @@ The rest of the dashboard works as before.
 - Snapshots and snapshot comparisons carry no usage, so the tabs are empty while one is open. The JSON/CSV and image
   exports show requests only.
 - Image exports from the Delta and Scatter tabs draw the 2D map.
-- In [synthetic mode](synthetic-mode.md) and the demo, usage is generated: each pod uses a random share of its
-  request, about one pod in ten goes over it, and the numbers change with every churn.
+- In [synthetic mode](synthetic-mode.md) and the demo, usage is generated: each workload uses a random share of
+  its request, about one workload in ten goes over it, and the numbers move a little with every churn.
+- The tabs show the current usage only. For peaks, see
+  [What if requests matched usage?](simulators.md#what-if-requests-matched-usage).

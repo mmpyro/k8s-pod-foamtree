@@ -1,5 +1,6 @@
 import json
 import pytest
+import re
 from k8sfoam.src.common.scheduler import MAX_REPLICAS
 from k8sfoam.src.synthetic.export import (BUNDLE_TAG, FIT_PRESETS, STATIC_CONFIG, context_path, export_site,
                                           preset_form, static_index)
@@ -56,7 +57,7 @@ def test_preset_form_writes_the_fit_modal_syntax():
     # Then
     assert form == {'cpu': '4', 'memory': '16Gi', 'extended': 'nvidia.com/gpu=1', 'nodeSelector': 'zone=a',
                     'nodeAffinity': 'zone in (a,b), !spot, cores gt 4',
-                    'tolerations': 'gpu:NoSchedule, dedicated=ml, *'}
+                    'tolerations': 'gpu:NoSchedule, dedicated=ml, *', 'priority': ''}
 
 
 def test_static_index_switches_the_bundle_to_static_mode(frontend):
@@ -108,10 +109,21 @@ def test_export_precomputes_every_drain_preset_and_consolidation(site, path):
     # Then
     for node in resources['nodes']:
         assert read(data / 'drain' / f"{node['name']}.json")['node'] == node['name']
+    groups = {(by, value) for n in resources['nodes'] for by, value in n['topology'].items() if value}
+    assert groups
+    for by, value in groups:
+        # The frontend asks for the raw label value, so it must be a plain file name.
+        assert re.fullmatch(r'[A-Za-z0-9._-]+', value)
+        outage = read(data / 'outage' / by / f'{value}.json')
+        assert outage['nodes'] == sorted(n['name'] for n in resources['nodes'] if n['topology'][by] == value)
+        assert outage['pdbsChecked'] is True
     for preset in FIT_PRESETS:
         assert read(data / 'fit' / f"{preset['id']}.json")['total'] == len(resources['nodes'])
     consolidation = read(data / 'consolidation.json')
     assert [v['node'] for v in consolidation['nodes']] == [n['name'] for n in resources['nodes']]
+    rightsizing = read(data / 'rightsizing.json')
+    assert rightsizing['available'] is True and rightsizing['margin'] == 20
+    assert rightsizing['before'] == consolidation
     pending = read(data / 'pending.json')
     assert pending['total'] == resources['pendingPods']
     assert pending['hypotheticalNodes'] == []
@@ -141,7 +153,7 @@ def test_export_writes_usage_for_every_context(site, path):
     usage = read(site / 'data' / path / 'usage.json')
 
     # Then
-    assert usage['available'] is True and usage['pods'] and usage['nodes']
+    assert usage['available'] is True and usage['pods']
 
 
 def test_export_lists_presets_with_their_form(site):
@@ -151,7 +163,16 @@ def test_export_lists_presets_with_their_form(site):
     # Then
     assert [p['id'] for p in presets] == [p['id'] for p in FIT_PRESETS]
     assert presets[0]['form'] == {'cpu': '500m', 'memory': '1Gi', 'extended': '', 'nodeSelector': '',
-                                  'nodeAffinity': '', 'tolerations': ''}
+                                  'nodeAffinity': '', 'tolerations': '', 'priority': ''}
+
+
+def test_export_shows_a_preset_that_fits_only_by_evicting(site):
+    # Given / When
+    result = read(site / 'data' / 'demo-shop' / 'fit' / 'critical-job.json')
+
+    # Then
+    assert result['fits'] == 0
+    assert result['preemption']['evicts'] and result['pdbsChecked'] is True
 
 
 def test_export_replaces_stale_data(frontend, tmp_path):

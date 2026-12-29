@@ -27,6 +27,14 @@ INSTANCE_TYPE = 'node.kubernetes.io/instance-type'
 # What a DaemonSet that must run everywhere (CNI, log shipper) tolerates.
 TOLERATE_ALL = ({'operator': 'Exists'},)
 
+# PriorityClass name → (value, preemptionPolicy). The system-* ones exist in every cluster.
+PRIORITY_CLASSES = {
+    'system-node-critical': (2000001000, 'PreemptLowerPriority'),
+    'system-cluster-critical': (2000000000, 'PreemptLowerPriority'),
+    'business-critical': (1000000, 'PreemptLowerPriority'),
+    'batch-low': (-100, 'Never'),
+}
+
 # Kubernetes' own alphabet for generated name suffixes: no vowels, no 0/1/3.
 _SUFFIX_CHARS = 'bcdfghjklmnpqrstvwxz2456789'
 
@@ -62,6 +70,8 @@ class Workload:
     # A replica that fits nowhere is created anyway and stays Pending, as under a real
     # controller; otherwise the model leaves it out so the layout stays clean.
     keep_pending: bool = False
+    # A PRIORITY_CLASSES name; None is priority 0, as without a global default class.
+    priority_class: Optional[str] = None
 
 
 @dataclass
@@ -342,6 +352,7 @@ class ClusterModel():
         owner = self.__owner(w, key, node_name)
         sidecars = [c for c in w.init_containers if c.sidecar]
         inits = [c for c in w.init_containers if not c.sidecar]
+        priority, preemption_policy = PRIORITY_CLASSES.get(w.priority_class or '', (0, 'PreemptLowerPriority'))
         pod = V1Pod(
             api_version='v1', kind='Pod',
             metadata=V1ObjectMeta(name=name, namespace=w.namespace, labels=labels, annotations=annotations or None,
@@ -353,6 +364,7 @@ class ClusterModel():
                 node_selector=dict(w.node_selector) or None,
                 tolerations=[V1Toleration(**t) for t in w.tolerations] or None,
                 scheduling_gates=[V1PodSchedulingGate(name=g) for g in w.scheduling_gates] or None,
+                priority=priority, priority_class_name=w.priority_class, preemption_policy=preemption_policy,
             ),
             status=self.__status(w, node_name),
         )

@@ -572,6 +572,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 .usage-bar > i { border-radius: 3px; min-width: 0; }
 .usage-bar .is-used { background: #A8C0FF; min-width: 4px; }
 .usage-bar .is-idle { background: repeating-linear-gradient(135deg, rgba(168,192,255,.28) 0 3px, transparent 3px 7px), #2A3566; box-shadow: inset 0 0 0 1px #3E4B8C; }
+.usage-bar .is-other { background: #3E4A72; }
 .usage-bar .is-free { border: 1px dashed #3E4A72; }
 .usage-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .usage-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1119,13 +1120,30 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   font: inherit; font-size: 11px; text-align: left;
   cursor: default; font-style: italic;
 }
+/* The row and its "Simulate loss" button are siblings: a button cannot hold another. */
+/* Narrow columns, so a zone name still fits next to the button. */
+.topo-line { display: flex; align-items: center; gap: 4px; }
+.topo-line .topo-row { flex: 1; min-width: 0; gap: 4px; }
+.topo-loss {
+  width: 16px; height: 18px; flex-shrink: 0;
+  display: grid; place-items: center;
+  background: none; border: 0; padding: 0;
+  border-radius: 4px;
+  color: var(--text-soft);
+}
+button.topo-loss { cursor: pointer; }
+button.topo-loss:hover { background: rgba(255,255,255,.08); color: var(--danger); }
 .topo-util, .topo-cost {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
-  width: 32px; text-align: right;
+  width: 28px; text-align: right;
 }
-.topo-cost { width: 56px; color: var(--text-soft); }
+.topo-cost { width: 48px; color: var(--text-soft); }
+.cost-share ~ .topo-cost, .cost-idle .topo-cost { width: 56px; }
+.stat-bar.cost-share { width: 36px; flex-shrink: 0; margin-top: 0; }
+.cost-share ~ .health-count, .cost-idle .health-count { min-width: 20px; text-align: right; }
+.cost-share .stat-bar-fill { display: block; background: var(--accent); }
 
 /* Audit findings on a focus-overlay workload row. */
 .pod-row-findings { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
@@ -1336,7 +1354,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
    change the card's box and the treemap layout stays put. */
 .node-card.sim-ok { box-shadow: inset 0 0 0 2px var(--ok), 0 0 18px -6px var(--ok); }
 .node-card.sim-fail { box-shadow: inset 0 0 0 2px var(--danger), 0 0 18px -6px var(--danger); }
-.node-card.sim-drained { box-shadow: inset 0 0 0 2px var(--text-soft); opacity: .55; }
+.node-card.sim-drained, .node-card.sim-lost { box-shadow: inset 0 0 0 2px var(--text-soft); opacity: .55; }
 .sim-badge {
   font-family: var(--font-mono);
   font-size: 9px;
@@ -1349,7 +1367,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 }
 .sim-badge-ok { background: rgba(16,185,129,.18); color: var(--ok); }
 .sim-badge-fail { background: rgba(239,68,68,.18); color: var(--danger); }
-.sim-badge-drained { background: var(--bg-3); color: var(--text-dim); }
+.sim-badge-drained, .sim-badge-lost { background: var(--bg-3); color: var(--text-dim); }
 .sim-badge-hyp { background: transparent; color: var(--text-dim); border: 1px dashed var(--text-soft); }
 
 /* Hypothetical nodes: only in the shown simulation, so drawn as dashed ghosts.
@@ -1373,6 +1391,7 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   border-bottom: 1px solid;
 }
 .sim-strip-ok { background: rgba(16,185,129,.08); border-color: rgba(16,185,129,.35); }
+.sim-strip-warn { background: rgba(245,158,11,.08); border-color: rgba(245,158,11,.35); }
 .sim-strip-fail { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.35); }
 .sim-strip-kind { color: var(--text-soft); text-transform: uppercase; letter-spacing: .08em; font-size: 10px; }
 .sim-strip-legend { margin-left: auto; display: flex; gap: 6px; }
@@ -1453,7 +1472,8 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
   background: rgba(245,158,11,.15);
   color: var(--warn);
 }
-.sim-group + .sim-group { margin-top: 16px; }
+.sim-group + .sim-group, .sim-note + .sim-group { margin-top: 16px; }
+.sim-summary-warn + .sim-group { margin-top: 12px; }
 .sim-skipped { display: flex; flex-direction: column; gap: 4px; }
 .sim-report-head { display: flex; align-items: baseline; justify-content: space-between; }
 .sim-link { font-size: 11px; color: var(--text-dim); background: none; border: 0; cursor: pointer; }
@@ -1461,9 +1481,16 @@ input { font: inherit; color: inherit; background: none; border: none; outline: 
 .sim-caveat { margin-top: 14px; font-size: 10.5px; color: var(--text-soft); line-height: 1.5; }
 
 .sim-summary-neutral { color: var(--text-dim); border-color: var(--line-2); background: var(--bg-2); }
+.sim-group + .pod-rows { margin-top: 12px; }
+.sim-summary-warn { color: var(--warn); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); }
 .sim-row-warn { border-left: 3px solid var(--warn); }
 .sim-reasons-warn { color: var(--warn); }
 .sim-row-click { cursor: pointer; }
+.sim-row-cost { grid-template-columns: 1fr 80px 90px 100px; }
+.sim-row-change { grid-template-columns: 1fr 150px 160px; }
+.sim-change-up { color: var(--warn); }
+.sim-change-down { color: var(--ok); }
+.sim-summary-warn { color: var(--warn); border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.08); margin-top: 10px; }
 .sim-step {
   font-size: 9.5px;
   min-width: 16px;

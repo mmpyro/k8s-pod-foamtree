@@ -227,7 +227,7 @@ function containerColor(hue, init) {
 }
 
 // Header tag per simulation verdict, next to the warning badge.
-const SIM_BADGE = { ok: "fits", fail: "no fit", drained: "drained" };
+const SIM_BADGE = { ok: "fits", fail: "no fit", drained: "drained", lost: "lost" };
 
 // Render a node card: header + nested treemap of pods (each pod = treemap of containers).
 function NodeCard({

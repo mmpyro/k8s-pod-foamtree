@@ -461,6 +461,20 @@ def test_pods_carry_their_owner():
                    'etcd-a': {'kind': 'Node', 'name': None}}
 
 
+def test_pods_carry_their_priority():
+    # Given
+    node = [NodeResources('a', 2000, float(bitmath.GB(1).kB))]
+    pods = [_owned('web-1', 'a'),
+            _owned('batch-1', 'a')._replace(priority=-100, priority_class='batch-low', preemption_policy='Never')]
+
+    # When
+    out = _.head(FoamTreeMapper(node, pods).combined()['nodes'])['pods']
+
+    # Then: no priority counts as 0
+    assert [(p['priority'], p['priorityClass'], p['preemptionPolicy']) for p in out] == [
+        (0, None, None), (-100, 'batch-low', 'Never')]
+
+
 def test_workload_rules_see_scheduled_pods_grouped_by_owner(monkeypatch):
     # Given — same Deployment name in two namespaces, a pending replica, a naked and a static pod
     seen = {}

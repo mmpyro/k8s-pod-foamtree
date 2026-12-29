@@ -54,7 +54,7 @@ function nodeUsed(node, metric) {
 }
 
 // Live usage from metrics-server, distinct from nodeUsed (summed requests).
-// `usage` is App's lookup { nodes: {name: {cpu, mem}}, pods: {"ns/name": {cpu, mem}} }
+// `usage` is App's lookup { pods: {"ns/name": {cpu, mem}} }
 // in the units of the requests; null outside Delta and Scatter. metrics-server reports
 // cpu and memory only, so an extended metric, or a pod it does not know, is null.
 function podUsage(usage, pod, metric) {

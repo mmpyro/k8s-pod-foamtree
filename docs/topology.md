@@ -30,3 +30,7 @@ shows it.
 While grouping is on, the sidebar's **Topology** panel lists each group with its CPU %, Memory % and node count. Click a
 row to highlight that group in 2D and 3D. Every other node dims. The click sets the query to `zone:<name>` (or
 `region:`, `pool:`, `type:`, `capacity:`). Click the row again to clear it.
+
+The bolt at the end of a row is **Simulate loss**. It shows what happens to the pods if every node of the group vanishes
+at once (see [What if we lose a zone or node pool?](simulators.md#what-if-we-lose-a-zone-or-node-pool)). The group of
+nodes without the label has no bolt, and neither does an opened snapshot.

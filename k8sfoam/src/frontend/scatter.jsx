@@ -5,7 +5,7 @@
 // The square plot fills the space it is given and redraws when that changes.
 
 const { useState, useMemo, useRef, useLayoutEffect } = React;
-const { fmtValue, unitOf, unitDiv, nodeCap, resourceMeta, USAGE_BANDS } = window.k8sResources;
+const { unitOf, unitDiv, nodeCap, resourceMeta, USAGE_BANDS } = window.k8sResources;
 const { usageTotals, logDomain, logPos, fmtRatio } = window.k8sUsage;
 const { workloadKey } = window.k8sWorkload;
 const { usageEmpty, fmtTick, NO_USAGE, BAND_VARS, podId } = window.k8sDelta;
@@ -63,7 +63,7 @@ function ScatterView({ rows, filter, setFilter, metric, memUnit, blocked, queryA
   const sel = rows.find(r => podId(r.pod) === pickedPod && workloadKey(r.pod) === selectedWorkload)
     || (selectedWorkload && rows.find(r => workloadKey(r.pod) === selectedWorkload));
   const unit = unitOf(metric, memUnit);
-  const f = v => fmtValue(v, metric, memUnit);
+  const f = v => fmtTick(v / div);
   const empty = usageEmpty(blocked, rows, shown, queryActive);
 
   // Fit the square frame to the free width (beside the panel, or the full width

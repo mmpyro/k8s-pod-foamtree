@@ -28,8 +28,11 @@ bad token and the reason under it. A half-typed `ns:` never blanks the view.
 | Token | Matches | Notes |
 | --- | --- | --- |
 | `ns:<name>` | pod namespace, exact | case-insensitive (`ns:Kube-System` works) |
+| `workload:<glob>` | pods of a workload, written `namespace/Kind/name` | globs like `node:` (`workload:shop/*`, `workload:*/web`). A pod without an owner goes by `namespace/name`, without the generated suffix (`workload:shop/debug`, `workload:*/debug`) |
 | `node:<glob>` | node the pod is scheduled on | `*` is the only wildcard. Anchored: the whole name must match. Case-insensitive |
 | `qos:<class>` | [QoS class](qos.md): `Guaranteed`, `Burstable`, `BestEffort` | case-insensitive. Any other value is an error |
+| `priority:<comparison>` | pod priority: `priority:>=1000`, `priority:>0`, `priority:<=0`, `priority:<0`, or `priority:0` for an exact value | whole numbers, negative ones too. A pod without a priority counts as 0. A [snapshot](export.md#comparing-snapshots) from an older version has no priorities, so none of its pods match |
+| `priority:<glob>` | PriorityClass name (`priority:system-*`) | glob like `node:`. A pod without a class never matches |
 | `has:init-containers` | pods declaring at least one init container | currently the only `has:` field |
 | `audit:<rule>` | pods breaking an [audit rule](audit.md) | `missing-requests`, `missing-limits`, `limit-overcommit`, `monolith`, `ratio-asymmetry`, `naked-pod`, `single-replica`, `spof-node`, `spof-zone`, `spof-spot` |
 | `health:<warning>` | nodes carrying a [health warning](node-health.md), and every pod on them | `cordoned`, `not-ready`, `memory-pressure`, `disk-pressure`, `pid-pressure`, `tainted`, `stranded-devices` |
@@ -85,6 +88,13 @@ The node whose free GPUs no pod can reach, and every pod on it
 health:stranded-devices
 ```
 
+Pods that a pod with the default priority can evict
+[Try it](demo/index.html#q=priority%3A%3C0){ .k8s-try target=_blank }
+
+```
+priority:<0
+```
+
 One specific node. Globs are anchored, and a dot is a literal dot, never a wildcard:
 
 ```
@@ -124,9 +134,10 @@ Without the quotes, the parser reads `web:1` as an unknown filter prefix and rep
 | --- | --- |
 | `ns:` | `ns: needs a value` |
 | `qos:Cheap` | `unknown QoS class — use Guaranteed, Burstable or BestEffort` |
+| `priority:>high` | `priority:> needs a whole number` |
 | `has:sidecars` | `unknown has: field — use init-containers` |
 | `capacity:reserved` | `unknown capacity type — use spot or on-demand` |
-| `rack:r1` | `unknown filter — use ns:, node:, qos:, has:, …` |
+| `rack:r1` | `unknown filter — use ns:, workload:, node:, qos:, priority:, …` |
 | `=frontend` | `label selector needs a key` |
 | `app=` | `label selector needs a value` |
 | `""` | `empty quoted value` |

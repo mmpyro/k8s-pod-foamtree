@@ -2,9 +2,9 @@ import bitmath  # type: ignore
 import pytest
 from collections import Counter
 from k8sfoam.src.common.dtos import DisruptionBudget, NodeResources, PodResources
-from k8sfoam.src.common.scheduler import (UnknownTemplate, filter_node, free_capacity, hypothetical_nodes,
-                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_pending,
-                                          simulate_replicas,
+from k8sfoam.src.common.scheduler import (Placement, UnknownTemplate, filter_node, free_capacity, hypothetical_nodes,
+                                          simulate_consolidation, simulate_drain, simulate_fit, simulate_outage,
+                                          simulate_pending, simulate_replicas,
                                           tolerates, fmt_memory)
 
 
@@ -549,6 +549,281 @@ def test_simulate_consolidation_blocks_a_node_with_pods_held_by_a_budget():
     assert result['pdbsChecked'] is True
 
 
+def evicted(evicts):
+    return [e['pod'] for e in evicts]
+
+
+def test_preemption_only_when_the_pod_fits_nowhere():
+    # Given: a is full of low priority pods, b has room
+    nodes = [node('a'), node('b')]
+    pods = [pod('low', 'a', 4000, priority=-10)]
+
+    # When
+    roomy = simulate_fit(pod('new', cpu=4000, priority=5), nodes, pods, pdbs=[])
+    full = simulate_fit(pod('new', cpu=4000, priority=5), nodes, [*pods, pod('peer', 'b', 100, priority=5)], pdbs=[])
+
+    # Then
+    assert (roomy['fits'], roomy['preemption']) == (1, None)
+    assert full['fits'] == 0
+    assert full['preemption'] == {'node': 'a', 'hypothetical': False, 'evicts': [
+        {'namespace': 'default', 'pod': 'low', 'priority': -10, 'violatesPdb': False}]}
+
+
+@pytest.mark.parametrize('priority, policy, expected', [
+    (10, None, True), (10, 'PreemptLowerPriority', True), (10, 'Never', False), (0, None, False), (None, None, False)])
+def test_preemption_needs_a_strictly_higher_priority_and_a_policy_that_allows_it(priority, policy, expected):
+    # Given: a pod without a priority counts as 0
+    new = pod('new', cpu=4000, priority=priority, preemption_policy=policy)
+
+    # When
+    result = simulate_fit(new, [node('a')], [pod('old', 'a', 100)], pdbs=[])
+
+    # Then
+    assert (result['preemption'] is not None) is expected
+
+
+@pytest.mark.parametrize('kw', [
+    {'unschedulable': True}, {'conditions': {'Ready': False}}, {'labels': {'zone': 'b'}},
+    {'taints': [{'key': 'x', 'value': None, 'effect': 'NoSchedule'}]}])
+def test_preemption_skips_nodes_that_eviction_cannot_cure(kw):
+    # When
+    result = simulate_fit(pod('new', cpu=4000, priority=10, node_selector={'zone': 'a'}),
+                          [node('a', **{'labels': {'zone': 'a'}, **kw})], [pod('old', 'a', 100)], pdbs=[])
+
+    # Then
+    assert result['preemption'] is None
+
+
+def test_preemption_reprieves_the_highest_priority_first():
+    # Given: evicting p1 alone, or p2 and p3, would make room
+    pods = [pod('p1', 'a', 2000, priority=1), pod('p2', 'a', 1000, priority=2), pod('p3', 'a', 1000, priority=3)]
+
+    # When
+    result = simulate_fit(pod('new', cpu=2000, priority=10), [node('a')], pods, pdbs=[])
+
+    # Then
+    assert evicted(result['preemption']['evicts']) == ['p1']
+
+
+def test_preemption_reprieves_pods_of_an_exhausted_budget_first_but_evicts_them_when_it_must():
+    # Given
+    pods = [pod('guarded', 'a', 2000, priority=1, labels={'app': 'db'}), pod('free', 'a', 2000, priority=5)]
+    pdbs = [budget('db', 0, app='db')]
+
+    # When
+    half = simulate_fit(pod('new', cpu=2000, priority=10), [node('a')], pods, pdbs=pdbs)
+    whole = simulate_fit(pod('new', cpu=4000, priority=10), [node('a')], pods, pdbs=pdbs)
+    unread = simulate_fit(pod('new', cpu=4000, priority=10), [node('a')], pods)
+
+    # Then
+    assert evicted(half['preemption']['evicts']) == ['free']
+    assert [(e['pod'], e['violatesPdb']) for e in whole['preemption']['evicts']] == [('free', False), ('guarded', True)]
+    assert (whole['pdbsChecked'], unread['pdbsChecked']) == (True, False)
+    assert [e['violatesPdb'] for e in unread['preemption']['evicts']] == [None, None]
+
+
+@pytest.mark.parametrize('on_a, on_b, expected', [
+    # Fewest budget violations beats the lower priority.
+    ([('a1', 4000, 1, 'db')], [('b1', 4000, 9, None)], 'b'),
+    # The lowest highest-priority victim.
+    ([('a1', 4000, 5, None)], [('b1', 2000, 4, None), ('b2', 2000, 4, None)], 'b'),
+    # The lowest sum of priorities.
+    ([('a1', 2000, 5, None), ('a2', 2000, 4, None)], [('b1', 2000, 5, None), ('b2', 2000, 1, None)], 'b'),
+    # Fewer victims, also when their priorities are negative.
+    ([('a1', 2000, -5, None), ('a2', 2000, -5, None)], [('b1', 4000, -5, None)], 'b'),
+    # Then the name.
+    ([('a1', 4000, 5, None)], [('b1', 4000, 5, None)], 'a'),
+])
+def test_preemption_picks_the_node_like_kube_scheduler(on_a, on_b, expected):
+    # Given
+    pods = [pod(name, n, cpu, priority=priority, labels={'app': app} if app else {})
+            for n, group in (('a', on_a), ('b', on_b)) for name, cpu, priority, app in group]
+
+    # When
+    result = simulate_fit(pod('new', cpu=4000, priority=10), [node('a'), node('b')], pods, pdbs=[budget('db', 0, app='db')])
+
+    # Then
+    assert result['preemption']['node'] == expected
+
+
+def test_preemption_never_evicts_static_pods_but_may_evict_daemonset_pods():
+    # Given
+    nodes = [node('a')]
+
+    # When
+    static = simulate_fit(pod('new', cpu=4000, priority=10), nodes, [pod('etcd', 'a', 100, owner_kind='Node')], pdbs=[])
+    daemonset = simulate_fit(pod('new', cpu=4000, priority=10), nodes, [pod('ds', 'a', 100, owner_kind='DaemonSet')], pdbs=[])
+
+    # Then
+    assert static['preemption'] is None
+    assert evicted(daemonset['preemption']['evicts']) == ['ds']
+
+
+def test_preemption_cures_anti_affinity_and_spread():
+    # Given: room everywhere; only the pods already there stand in the way
+    zones = [host('a', 'z1'), host('b', 'z2')]
+    rival = pod('rival', 'a', 100, labels={'app': 'web'}, priority=1)
+    anti = pod('new', cpu=100, priority=10, pod_anti_affinity=[pod_term(HOST, app='web')])
+    even = web('new', constraints=[spread()], cpu=100, priority=10)
+
+    # When
+    apart = simulate_fit(anti, zones[:1], [rival], pdbs=[])
+    # b is full of an equal, so only z1 can take the pod, and only without its rival there
+    spreading = simulate_fit(even, zones, [rival, pod('peer', 'b', 4000, priority=10)], pdbs=[])
+
+    # Then
+    assert evicted(apart['preemption']['evicts']) == ['rival']
+    assert (spreading['preemption']['node'], evicted(spreading['preemption']['evicts'])) == ('a', ['rival'])
+
+
+def test_placement_remove_is_the_inverse_of_place():
+    # Given: indexes built with a neighbour, then taken away again
+    nodes = [host('a', 'z1'), host('b', 'z2')]
+    rival = pod('rival', 'a', labels={'app': 'web'}, pod_anti_affinity=[pod_term(ZONE, app='web')])
+    new = web('new', constraints=[spread()], pod_affinity=[pod_term(ZONE, app='web')],
+              pod_anti_affinity=[pod_term(HOST, app='web')])
+    free = free_capacity(nodes, [])
+    placement = Placement(nodes, [rival])
+    before = [filter_node(new, n, free[n.name], placement) for n in nodes]
+
+    # When
+    placement.remove(rival)
+    alone = [filter_node(new, n, free[n.name], placement) for n in nodes]
+    placement.place(rival, 'a')
+
+    # Then
+    assert before != alone
+    assert alone == [filter_node(new, n, free[n.name], Placement(nodes, [])) for n in nodes]
+    assert [filter_node(new, n, free[n.name], placement) for n in nodes] == before
+
+
+def test_preemption_gives_back_the_exact_room_of_the_victim():
+    # Given: sizes whose float sums drift
+    size = 1.1 * GI
+    nodes = [node('a', memory=round(3 * size, 3))]
+    pods = [pod(f'low-{i}', 'a', 100, round(size, 3)) for i in range(2)]
+
+    # When
+    result = simulate_pending(nodes, [*pods, *[pod(f'new-{i}', None, 100, round(size, 3), priority=1) for i in range(3)]], pdbs=[])
+
+    # Then
+    assert [len(p['evicts']) for p in result['placements']] == [0, 1, 1]
+
+
+def test_simulate_pending_binds_the_highest_priority_first_and_reports_the_displaced():
+    # Given
+    pods = [pod('low', 'a', 3000, priority=1),
+            pod('big', None, 4000, priority=2), pod('small', None, 3000, priority=9)]
+
+    # When
+    result = simulate_pending([node('a')], pods, pdbs=[])
+
+    # Then: small goes first, so big cannot take its place, and low is not placed again
+    assert [(p['pod'], p['priority'], evicted(p['evicts'])) for p in result['placements']] == [('small', 9, ['low'])]
+    assert [p['pod'] for p in result['pending']] == ['big']
+    assert (result['displaced'], result['total'], result['fits']) == (1, 2, False)
+
+
+def test_a_run_that_evicts_is_not_a_clean_fit():
+    # When
+    result = simulate_pending([node('a')], [pod('low', 'a', 4000), pod('new', None, 4000, priority=1)], pdbs=[])
+
+    # Then
+    assert (result['pending'], result['displaced'], result['fits']) == ([], 1, False)
+
+
+def test_pods_placed_in_a_run_are_never_evicted_later_in_it():
+    # Given: more waiting pods of mixed priority than room
+    nodes = [node(f'n{i}') for i in range(3)]
+    pods = [pod(f'old-{i}', f'n{i % 3}', 1000, priority=i % 4) for i in range(9)]
+    pods += [pod(f'new-{i}', None, 500 + 700 * (i % 5), priority=i % 7) for i in range(20)]
+
+    # When
+    result = simulate_pending(nodes, pods, pdbs=[])
+
+    # Then
+    victims = {v for p in result['placements'] for v in evicted(p['evicts'])}
+    assert victims and all(v.startswith('old-') for v in victims)
+
+
+def test_simulate_drain_preempts_and_shares_its_budgets_with_the_victims():
+    # Given: moving db-1 uses the only disruption, so evicting db-0 for it goes past the budget
+    nodes = [node('a'), node('b')]
+    pods = [pod('db-1', 'a', 4000, priority=5, labels={'app': 'db'}), pod('db-0', 'b', 4000, labels={'app': 'db'})]
+
+    # When
+    result = simulate_drain('a', nodes, pods, [budget('db', 1, app='db')])
+
+    # Then
+    assert [(p['pod'], p['to'], [(e['pod'], e['violatesPdb']) for e in p['evicts']]) for p in result['placements']] == [
+        ('db-1', 'b', [('db-0', True)])]
+    assert (result['fits'], result['displaced'], result['pending']) == (False, 1, [])
+
+
+def test_simulate_consolidation_does_not_count_preemption():
+    # Given: the pod of a only fits on b by evicting; its drain does preempt
+    nodes = [node('a'), node('b')]
+    pods = [pod('high', 'a', 3000, priority=5), pod('low', 'b', 3000)]
+
+    # When
+    result = simulate_consolidation(nodes, pods, [])
+
+    # Then
+    assert simulate_drain('a', nodes, pods, [])['displaced'] == 1
+    assert [v['blockers'] for v in result['nodes']] == [[{'slug': 'pending', 'pods': 1}]] * 2
+    assert result['plan'] == []
+
+
+def test_simulate_consolidation_ignores_priorities():
+    # Given
+    nodes = [node(f'n{i}') for i in range(4)]
+    pods = [pod(f'p{i}', f'n{i % 4}', 300 + 100 * (i % 6), GI) for i in range(16)]
+    ranked = [p._replace(priority=i % 5) for i, p in enumerate(pods)]
+
+    # When
+    plain, prioritised = simulate_consolidation(nodes, pods), simulate_consolidation(nodes, ranked)
+
+    # Then
+    moves = [[[(p['pod'], p['to']) for p in step['placements']] for step in r['plan']] for r in (plain, prioritised)]
+    assert moves[0] == moves[1] != []
+    assert plain['freed'] == prioritised['freed']
+
+
+def test_simulate_replicas_lists_what_each_copy_evicts_and_stays_prefix_stable():
+    # Given
+    nodes = [node('a')]
+    pods = [replica('web-1', 'a', 1000, priority=5), pod('low-1', 'a', 1000), pod('low-2', 'a', 1000)]
+
+    # When
+    run = simulate_replicas('default', 'Deployment', 'web', 5, nodes, pods, [])
+    short = simulate_replicas('default', 'Deployment', 'web', 2, nodes, pods, [])
+
+    # Then
+    assert [evicted(e) for e in run['evicts']] == [[], ['low-2'], ['low-1']]
+    assert (run['placed'], run['displaced'], run['fits']) == (3, 2, False)
+    assert run['pending'] == [{'slug': 'insufficient-cpu', 'nodes': 1}]
+    assert short['evicts'] == run['evicts'][:2]
+    assert (short['fits'], short['pending']) == (False, [])
+
+
+def test_preemption_on_a_100_node_cluster_runs_in_reasonable_time():
+    # Given: 1500 bound pods, and 30 waiting ones that each have to evict, with their own affinity and spread index
+    import time
+    nodes = [host(f'n{i}', f'z{i % 3}', cpu=8000, memory=64 * GI) for i in range(100)]
+    pods = [pod(f'p{i}-{j}', f'n{i}', 500, GI, labels={'app': f'app{j}'}) for i in range(100) for j in range(15)]
+    pods += [pod(f'new-{i}', cpu=4000, priority=10, labels={'app': 'web', 'n': str(i)}, topology_spread=[spread()],
+                 pod_anti_affinity=[pod_term(HOST, app='web')]) for i in range(30)]
+
+    # When
+    started = time.monotonic()
+    result = simulate_pending(nodes, pods, pdbs=[])
+    elapsed = time.monotonic() - started
+
+    # Then: about 0.3 s on a laptop
+    assert elapsed < 5, f'{elapsed:.1f}s'
+    assert all(p['evicts'] for p in result['placements']) and len(result['placements']) == 30
+
+
 def test_untolerated_blocking_taint_is_reported_and_prefer_no_schedule_ignored():
     # Given
     n = node('a', taints=[{'key': 'dedicated', 'value': 'gpu', 'effect': 'NoSchedule'},
@@ -675,6 +950,122 @@ def test_simulate_drain_on_single_node_cluster_leaves_everything_pending():
 
 
 GPU = 'nvidia.com/gpu'
+
+
+def zoned(name, zone, **kw):
+    return node(name, labels={'topology.kubernetes.io/zone': zone}, **kw)
+
+
+def test_simulate_outage_never_uses_the_room_of_another_lost_node():
+    # Given — a2 is empty, but it goes down with a1
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a'), zoned('b1', 'b', cpu=2000)]
+    pods = [pod('big', 'a1', 3000), pod('small', 'a1', 1000), pod('waiting', None, 1500)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then — the pod that was already Pending neither shows up nor takes room
+    assert result['nodes'] == ['a1', 'a2']
+    assert result['remainingNodes'] == 1
+    assert result['fits'] is False
+    assert result['placements'] == [
+        {'pod': 'small', 'namespace': 'default', 'cpu': 1000, 'memory': 0, 'priority': 0, 'from': 'a1', 'to': 'b1',
+         'evicts': []}]
+    assert result['pending'] == [{'pod': 'big', 'namespace': 'default', 'cpu': 3000, 'memory': 0, 'priority': 0, 'from': 'a1',
+                                  'reasons': [{'slug': 'insufficient-cpu', 'nodes': 1}]}]
+
+
+def test_simulate_outage_packs_the_pods_of_all_lost_nodes_together():
+    # Given — either pod alone fits on b1, both do not
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a'), zoned('b1', 'b')]
+    pods = [pod('web-1', 'a1', 3000), pod('web-2', 'a2', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then
+    assert [(p['pod'], p['from'], p['to']) for p in result['placements']] == [('web-1', 'a1', 'b1')]
+    assert [(p['pod'], p['from']) for p in result['pending']] == [('web-2', 'a2')]
+
+
+def test_simulate_outage_skips_node_bound_pods_and_loses_naked_ones():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('agent', 'a1', 100, owner_kind='DaemonSet'), pod('proxy', 'a1', 100, owner_kind='Node'),
+            pod('debug', 'a1', 100, owner_kind=None), pod('elsewhere', 'b1', 100, owner_kind=None)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then
+    assert [(s['pod'], s['reason'], s['from']) for s in result['skipped']] == [
+        ('agent', 'daemonset', 'a1'), ('proxy', 'static', 'a1')]
+    assert result['lost'] == [{'pod': 'debug', 'namespace': 'default', 'cpu': 100, 'memory': 0, 'from': 'a1'}]
+    assert result['placements'] == result['pending'] == []
+    assert result['fits'] is True
+
+
+def test_simulate_outage_of_every_node_leaves_everything_pending():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('a2', 'a')]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, [pod('web', 'a1', 100)])
+
+    # Then
+    assert result['remainingNodes'] == 0
+    assert result['fits'] is False
+    assert [(p['pod'], p['reasons']) for p in result['pending']] == [('web', [])]
+
+
+def test_simulate_outage_preempts_on_the_surviving_nodes_highest_priority_first():
+    # Given: b1 has room for one pod; the smaller one has the higher priority
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('big', 'a1', 4000, priority=1), pod('high', 'a1', 3000, priority=5), pod('low', 'b1', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods, [])
+
+    # Then: big may not evict high, which was placed in the same run
+    assert [(p['pod'], p['priority'], p['to'], evicted(p['evicts'])) for p in result['placements']] == [('high', 5, 'b1', ['low'])]
+    assert [(p['pod'], p['priority']) for p in result['pending']] == [('big', 1)]
+    assert (result['fits'], result['displaced'], result['pdbsChecked']) == (False, 1, True)
+
+
+def test_simulate_outage_that_evicts_is_not_a_clean_fit():
+    # Given
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b')]
+    pods = [pod('high', 'a1', 3000, priority=5), pod('low', 'b1', 3000)]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods)
+
+    # Then: budgets that could not be read do not fail the run
+    assert (result['pending'], result['fits'], result['displaced'], result['pdbsChecked']) == ([], False, 1, False)
+    assert result['placements'][0]['evicts'][0]['violatesPdb'] is None
+
+
+def test_simulate_outage_uses_budgets_only_for_victims():
+    # Given: db allows one disruption, web none; the pods that go down ask neither
+    nodes = [zoned('a1', 'a'), zoned('b1', 'b'), zoned('b2', 'b')]
+    pods = [pod('db-1', 'a1', 4000, priority=5, labels={'app': 'db'}),
+            pod('web-0', 'b1', 4000, labels={'app': 'web'}), pod('db-0', 'b2', 4000, labels={'app': 'db'})]
+
+    # When
+    result = simulate_outage('zone', 'a', nodes, pods, [budget('db', 1, app='db'), budget('web', 0, app='web')])
+
+    # Then: db-1 going down left db's disruption for db-0; web-0 would go past its budget
+    assert [(p['pod'], p['to'], [(e['pod'], e['violatesPdb']) for e in p['evicts']]) for p in result['placements']] == [
+        ('db-1', 'b2', [('db-0', False)])]
+
+
+def test_simulate_outage_matches_folded_capacity_types_and_unknown_groups_return_none():
+    # Given — EKS spells it SPOT
+    nodes = [node('a', labels={'eks.amazonaws.com/capacityType': 'SPOT'}), node('b')]
+
+    # When / Then
+    assert simulate_outage('capacityType', 'spot', nodes, [])['nodes'] == ['a']
+    assert simulate_outage('zone', 'a', nodes, []) is None
 
 
 def test_free_capacity_subtracts_extended_requests():
@@ -958,7 +1349,8 @@ def test_simulate_replicas_honour_node_selector_and_tolerations():
     assert result['placements'] == ['gpu', 'gpu']
     assert result['template'] == {'pod': 'web-1', 'cpu': 100, 'memory': 0.0, 'extended': {},
                                   'nodeSelector': {'pool': 'gpu'}, 'tolerations': [toleration], 'nodeAffinity': [],
-                                  'podAffinity': [], 'podAntiAffinity': [], 'topologySpread': []}
+                                  'podAffinity': [], 'podAntiAffinity': [], 'topologySpread': [],
+                                  'priority': 0, 'priorityClass': None}
     verdicts = by_node(result)
     assert slugs(verdicts['tainted']['reasons']) == ['taint']
     assert slugs(verdicts['general']['reasons']) == ['node-selector']

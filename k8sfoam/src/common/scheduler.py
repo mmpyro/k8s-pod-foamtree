@@ -1,9 +1,10 @@
 """Dry-run scheduler: the kube-scheduler filter phase, emulated against free allocatable.
 
-Backs five what-if questions — "can this pod fit anywhere?", "where would this
-node's pods go if it were drained?", "which nodes could be removed?", "can this
-workload scale out by N replicas?" and "where would the Pending pods go?". It deliberately covers only the predicates
-that decide most placements: node condition, cordon, nodeSelector, required node
+Backs six what-if questions — "can this pod fit anywhere?", "where would this
+node's pods go if it were drained?", "what if a whole zone or node pool is lost?",
+"which nodes could be removed?", "can this workload scale out by N replicas?" and
+"where would the Pending pods go?". It deliberately covers only the predicates that
+decide most placements: node condition, cordon, nodeSelector, required node
 affinity, taints and tolerations, pod count, CPU, memory and extended resource
 requests (GPUs, ephemeral-storage, hugepages), DoNotSchedule topology spread, and
 required inter-pod affinity and anti-affinity. Drains also honour
@@ -12,13 +13,16 @@ binding are out of scope, so a "fits" verdict is necessary rather than sufficien
 Preferred affinity terms and ScheduleAnyway spread constraints only score nodes,
 so they never filter one out.
 
+A pod that passes no node may evict pods of lower priority, as kube-scheduler's
+preemption does. The consolidation finder never counts on that.
+
 Fit, drain and pending also take hypothetical nodes — copies of an existing node or a
 custom shape — to compare node shapes before changing a node group.
 
 Units follow the rest of the backend: CPU in millicores, memory and byte-sized
 extended resources in decimal kB, other extended resources as plain counts.
 """
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Collection, Iterable, Optional
 from k8sfoam.src.common.dtos import DisruptionBudget, NodeResources, PodResources
 from k8sfoam.src.common.node_topology import node_topology
@@ -42,6 +46,10 @@ DRAIN_SKIPPED_OWNERS = {'DaemonSet': 'daemonset', 'Node': 'static'}
 REASON_ORDER = ('cordoned', 'not-ready', 'node-selector', 'node-affinity', 'taint',
                 'insufficient-pods', 'insufficient-cpu', 'insufficient-memory', 'insufficient-extended',
                 'topology-spread', 'pod-affinity', 'pod-anti-affinity')
+
+# Rejections that evicting pods from the node cannot cure (UnschedulableAndUnresolvable in
+# kube-scheduler). A missing topology label is one too; the dry run just fails on it again.
+INCURABLE_REASONS = {'cordoned', 'not-ready', 'node-selector', 'node-affinity', 'taint', 'pod-affinity'}
 
 # Why a node cannot be removed even on its own. cluster-autoscaler refuses to
 # scale down a node running a pod no controller would recreate, and the control
@@ -75,14 +83,20 @@ def _allocatable(node: NodeResources) -> dict:
     }
 
 
-def _reserve(room: dict, pod: PodResources) -> None:
-    """Take a pod's effective requests out of a node's free capacity."""
-    room['cpu'] -= pod.cpu or 0
-    room['memory'] -= pod.memory or 0
+def _reserve(room: dict, pod: PodResources, sign: int = 1) -> None:
+    """Take a pod's effective requests out of a node's free capacity; `sign` -1 gives them back."""
+    room['cpu'] -= sign * (pod.cpu or 0)
+    room['memory'] -= sign * (pod.memory or 0)
     if room['pods'] is not None:
-        room['pods'] -= 1
+        room['pods'] -= sign
     for name, amount in (pod.extended or {}).items():
-        room['extended'][name] = room['extended'].get(name, 0) - amount
+        room['extended'][name] = room['extended'].get(name, 0) - sign * amount
+
+
+def _whole_bytes(room: dict) -> None:
+    """Drop the float drift of repeated _reserve() calls: it would deny a pod the exact room its victim left."""
+    room['memory'] = round(room['memory'], 3)
+    room['extended'] = {name: round(amount, 3) for name, amount in room['extended'].items()}
 
 
 def free_capacity(nodes: Iterable[NodeResources], pods: Iterable[PodResources]) -> dict:
@@ -218,21 +232,28 @@ def _fmt_selector(term: dict) -> str:
     return ', '.join(parts) or 'any labels'
 
 
+def _pod_id(pod: PodResources) -> tuple:
+    return pod.node_name, pod.namespace, pod.name
+
+
 class _Domains():
     """Where the pods one incoming pod's inter-pod rules care about run, by (topologyKey, value)."""
 
     def __init__(self, pod: PodResources):
         self.pod = pod
         # Domains holding a pod that matches every affinity term, as kube-scheduler counts them.
-        self.affine: set = set()
-        self.any_affine = False
-        # Domain → the first pod there that one of the incoming pod's anti-affinity terms selects.
+        self.affine: Counter = Counter()
+        self.affine_pods = 0
+        # Domain → the pods there that one of the incoming pod's anti-affinity terms selects, by _pod_id.
         self.repelled: dict = {}
-        # topologyKey → value → the first pod there whose own anti-affinity term selects the incoming pod.
+        # topologyKey → value → the pods there whose own anti-affinity term selects the incoming pod, by _pod_id.
         self.repelling: dict = {}
 
-    def add(self, sample: PodResources, members: list) -> None:
-        """Account for `members`, (pod, node labels) pairs alike to `sample` in namespace, labels and anti-affinity."""
+    def add(self, sample: PodResources, members: list, sign: int = 1) -> None:
+        """Account for `members`, (pod, node labels) pairs alike to `sample` in namespace, labels and anti-affinity.
+
+        `sign` -1 takes them out again.
+        """
         pod = self.pod
         affinity = pod.pod_affinity or []
         affine = bool(affinity) and all(pod_term_matches(t, pod.namespace, sample) for t in affinity)
@@ -241,17 +262,20 @@ class _Domains():
                      if pod_term_matches(t, sample.namespace, pod)]
         if not (affine or repelled or repelling):
             return
-        self.any_affine = self.any_affine or affine
+        if affine:
+            self.affine_pods += sign * len(members)
         for other, labels in members:
             if affine:
-                self.affine.update((t['topologyKey'], labels[t['topologyKey']]) for t in affinity
-                                   if t['topologyKey'] in labels)
-            for key in repelled:
-                if key in labels:
-                    self.repelled.setdefault((key, labels[key]), other)
-            for key in repelling:
-                if key in labels:
-                    self.repelling.setdefault(key, {}).setdefault(labels[key], other)
+                for t in affinity:
+                    if t['topologyKey'] in labels:
+                        self.affine[(t['topologyKey'], labels[t['topologyKey']])] += sign
+            held = [self.repelled.setdefault((key, labels[key]), {}) for key in repelled if key in labels]
+            held += [self.repelling.setdefault(key, {}).setdefault(labels[key], {}) for key in repelling if key in labels]
+            for by_id in held:
+                if sign > 0:
+                    by_id[_pod_id(other)] = other
+                else:
+                    by_id.pop(_pod_id(other), None)
 
 
 def _fits_node_affinity(pod: PodResources, node: NodeResources) -> bool:
@@ -304,8 +328,11 @@ class _Spread():
             return False
         return constraint['nodeTaintsPolicy'] != 'Honor' or _tolerates_node(self.pod, node)
 
-    def add(self, sample: PodResources, members: list) -> None:
-        """Account for `members`, (pod, node labels) pairs alike to `sample` in namespace and labels."""
+    def add(self, sample: PodResources, members: list, sign: int = 1) -> None:
+        """Account for `members`, (pod, node labels) pairs alike to `sample` in namespace and labels.
+
+        `sign` -1 takes them out again.
+        """
         if sample.namespace != self.pod.namespace:
             return
         for c, domain_of, counts in zip(self.pod.topology_spread or [], self.domain_of, self.counts):
@@ -314,7 +341,7 @@ class _Spread():
             for other, _ in members:
                 value = domain_of.get(other.node_name)
                 if value is not None:
-                    counts[value] += 1
+                    counts[value] += sign
 
 
 def _likeness(pod: PodResources) -> tuple:
@@ -325,17 +352,22 @@ def _likeness(pod: PodResources) -> tuple:
 class Placement():
     """Which pod runs on which node, for the inter-pod affinity predicates.
 
-    A simulation calls place() for every pod it binds, so the next pod sees it.
+    A simulation calls place() for every pod it binds and remove() for every pod
+    it evicts, so the next pod sees it.
     Bound pods are grouped by likeness, so a term is matched once per group
     rather than once per pod. The per-pod domain index is built on first use and
-    then kept up to date as pods are placed.
+    then kept up to date as pods are placed and removed.
     """
 
     def __init__(self, nodes: Iterable[NodeResources], pods: Iterable[PodResources]):
         self.__nodes = list(nodes)
         self.__labels = {n.name: n.labels or {} for n in self.__nodes}
-        self.__pods = [p for p in pods if p.node_name in self.__labels]
-        self.__has_anti_affinity = any(p.pod_anti_affinity for p in self.__pods)
+        self.__pods: dict = {name: {} for name in self.__labels}
+        self.__has_anti_affinity = False
+        for p in pods:
+            if p.node_name in self.__pods:
+                self.__pods[p.node_name][_pod_id(p)] = p
+                self.__has_anti_affinity = self.__has_anti_affinity or bool(p.pod_anti_affinity)
         self.__groups: Optional[dict] = None
         self.__domains: dict = {}
         self.__spreads: dict = {}
@@ -346,20 +378,24 @@ class Placement():
     def has_anti_affinity(self) -> bool:
         return self.__has_anti_affinity
 
+    def pods_on(self, node_name: str) -> list:
+        return list(self.__pods[node_name].values())
+
     def __grouped(self) -> dict:
-        """likeness → (sample pod, [(pod, node labels)]); built on first use, as most pods carry no terms."""
+        """likeness → (sample pod, _pod_id → (pod, node labels)); built on first use, as most pods carry no terms."""
         if self.__groups is None:
             self.__groups = {}
-            for p in self.__pods:
-                self.__join(self.__groups, p)
+            for on_node in self.__pods.values():
+                for p in on_node.values():
+                    self.__join(self.__groups, p)
         return self.__groups
 
     def __join(self, groups: dict, pod: PodResources) -> None:
-        groups.setdefault(_likeness(pod), (pod, []))[1].append((pod, self.__labels[pod.node_name]))
+        groups.setdefault(_likeness(pod), (pod, {}))[1][_pod_id(pod)] = (pod, self.__labels[pod.node_name])
 
     def place(self, pod: PodResources, node_name: str) -> None:
         bound = pod._replace(node_name=node_name)
-        self.__pods.append(bound)
+        self.__pods[node_name][_pod_id(bound)] = bound
         self.__has_anti_affinity = self.__has_anti_affinity or bool(pod.pod_anti_affinity)
         if self.__groups is None:
             return
@@ -367,6 +403,20 @@ class Placement():
         member = [(bound, self.__labels[node_name])]
         for index in (*self.__domains.values(), *self.__spreads.values()):
             index.add(bound, member)
+
+    def remove(self, pod: PodResources) -> None:
+        """The inverse of place(), for a bound pod as pods_on() returns it."""
+        del self.__pods[pod.node_name][_pod_id(pod)]
+        if self.__groups is None:
+            return
+        member = [self.__groups[_likeness(pod)][1].pop(_pod_id(pod))]
+        for index in (*self.__domains.values(), *self.__spreads.values()):
+            index.add(pod, member, -1)
+
+    def indexes(self, pod: PodResources) -> list:
+        """The indexes filter_node() reads for `pod`, so a dry run can take pods out and put them back cheaply."""
+        inter_pod = pod.pod_affinity or pod.pod_anti_affinity or self.__has_anti_affinity
+        return [*([self.domains(pod)] if inter_pod else []), *([self.spread(pod)] if pod.topology_spread else [])]
 
     def domains(self, pod: PodResources) -> _Domains:
         if self.__last_domains[0] is pod:
@@ -376,7 +426,7 @@ class Placement():
         if domains is None:
             domains = _Domains(pod)
             for sample, members in self.__grouped().values():
-                domains.add(sample, members)
+                domains.add(sample, list(members.values()))
             self.__domains[key] = domains
         self.__last_domains = (pod, domains)
         return domains
@@ -391,7 +441,7 @@ class Placement():
         if spread is None:
             spread = _Spread(pod, self.__nodes)
             for sample, members in self.__grouped().values():
-                spread.add(sample, members)
+                spread.add(sample, list(members.values()))
             self.__spreads[key] = spread
         self.__last_spread = (pod, spread)
         return spread
@@ -422,6 +472,10 @@ def _spread_reasons(pod: PodResources, node: NodeResources, placement: Placement
     return []
 
 
+def _first(by_id: Optional[dict]) -> Optional[PodResources]:
+    return next(iter(by_id.values()), None) if by_id else None
+
+
 def _inter_pod_reasons(pod: PodResources, node: NodeResources, placement: Placement) -> list:
     if not (pod.pod_affinity or pod.pod_anti_affinity or placement.has_anti_affinity):
         return []
@@ -431,9 +485,9 @@ def _inter_pod_reasons(pod: PodResources, node: NodeResources, placement: Placem
 
     affinity = pod.pod_affinity or []
     missing = [t['topologyKey'] for t in affinity if t['topologyKey'] not in labels]
-    unmet = [t for t in affinity if (t['topologyKey'], labels.get(t['topologyKey'])) not in domains.affine]
+    unmet = [t for t in affinity if not domains.affine[(t['topologyKey'], labels.get(t['topologyKey']))]]
     # The first pod of a group with affinity to itself would otherwise stay Pending forever.
-    first = not domains.any_affine and all(pod_term_matches(t, pod.namespace, pod) for t in affinity)
+    first = not domains.affine_pods and all(pod_term_matches(t, pod.namespace, pod) for t in affinity)
     if missing:
         reasons.append(_reason('pod-affinity', f'Pod affinity: node has no {missing[0]} label'))
     elif unmet and not first:
@@ -443,13 +497,13 @@ def _inter_pod_reasons(pod: PodResources, node: NodeResources, placement: Placem
 
     for t in pod.pod_anti_affinity or []:
         key = t['topologyKey']
-        other = domains.repelled.get((key, labels[key])) if key in labels else None
+        other = _first(domains.repelled.get((key, labels[key]))) if key in labels else None
         if other is not None:
             reasons.append(_reason('pod-anti-affinity', f'Pod anti-affinity: {other.namespace}/{other.name} '
                                                         f'matches {_fmt_selector(t)} in the same {key}'))
             return reasons
     for key, by_value in domains.repelling.items():
-        other = by_value.get(labels[key]) if key in labels else None
+        other = _first(by_value.get(labels[key])) if key in labels else None
         if other is not None:
             reasons.append(_reason('pod-anti-affinity',
                                    f'Pod anti-affinity: {other.namespace}/{other.name} repels it in the same {key}'))
@@ -599,11 +653,125 @@ def _with_hypothetical(specs: list, nodes: list, pods: list) -> tuple:
     return [*nodes, *extra_nodes], [*pods, *daemons], {n.name for n in extra_nodes}, described
 
 
+class _Budgets():
+    """What each PodDisruptionBudget still allows while one simulation evicts pods. `pdbs` None: they could not be read."""
+
+    def __init__(self, pdbs: Optional[Iterable[DisruptionBudget]]):
+        self.checked = pdbs is not None
+        self.__by_namespace: dict = defaultdict(list)
+        # Below zero once a preemption went past the budget: kube-scheduler honours them only as far as it can.
+        self.left: dict = {}
+        for b in pdbs or []:
+            self.__by_namespace[b.namespace].append(b)
+            self.left[(b.namespace, b.name)] = b.disruptions_allowed
+
+    def selecting(self, pod: PodResources) -> list:
+        return [b for b in self.__by_namespace.get(pod.namespace, [])
+                if label_selector_matches(b.selector, pod.labels or {})]
+
+    def spend(self, pod: PodResources) -> None:
+        for b in self.selecting(pod):
+            self.left[(b.namespace, b.name)] -= 1
+
+    def violated_by(self, pods: list) -> list:
+        """Per pod, whether evicting them in this order goes past a budget at that pod."""
+        spent: Counter = Counter()
+        flags = []
+        for pod in pods:
+            keys = [(b.namespace, b.name) for b in self.selecting(pod)]
+            spent.update(keys)
+            flags.append(any(spent[k] > self.left[k] for k in keys))
+        return flags
+
+
+def _priority(pod: PodResources) -> int:
+    return pod.priority or 0
+
+
+def _victims(pod: PodResources, node: NodeResources, room: dict, placement: Placement,
+             budgets: _Budgets) -> Optional[tuple]:
+    """The fewest-regrets pods to evict from `node` so that `pod` passes: (victims, how many violate a budget).
+
+    kube-scheduler's selectVictimsOnNode: take out every pod of lower priority,
+    then put back the ones `pod` can live with, those protected by a budget
+    first and the highest priority first. None when even an emptied node fails.
+    Static pods stay: the kubelet runs them whatever the API server says.
+    """
+    lower = sorted((p for p in placement.pods_on(node.name) if _priority(p) < _priority(pod) and p.owner_kind != 'Node'),
+                   key=lambda p: (-_priority(p), p.namespace, p.name))
+    if not lower:
+        return None
+    room = {**room, 'extended': dict(room['extended'])}
+    indexes = placement.indexes(pod)
+
+    def shift(p: PodResources, sign: int) -> None:
+        _reserve(room, p, sign)
+        _whole_bytes(room)
+        for index in indexes:
+            index.add(p, [(p, node.labels or {})], sign)
+
+    for p in lower:
+        shift(p, -1)
+    feasible = not filter_node(pod, node, room, placement)
+    victims, violations = [], 0
+    for p, violates in sorted(zip(lower, budgets.violated_by(lower)), key=lambda pair: not pair[1]):
+        shift(p, 1)
+        if feasible and filter_node(pod, node, room, placement):
+            shift(p, -1)
+            victims.append(p)
+            violations += violates
+    # The indexes are shared with the rest of the run: only _evict() takes the victims out for good.
+    for p in victims:
+        shift(p, 1)
+    return (victims, violations) if feasible else None
+
+
+def _preempt(pod: PodResources, verdicts: list, free: dict, placement: Placement, budgets: _Budgets) -> Optional[tuple]:
+    """Where `pod`, rejected by every node of `verdicts` (node, reasons), would preempt: (node, victims), or None.
+
+    kube-scheduler's pickOneNodeForPreemption: fewest budget violations, then the
+    lowest highest-priority victim, the lowest sum of priorities, the fewest
+    victims. Pods carry no start time here, so the last tie goes to the name.
+    """
+    if pod.preemption_policy == 'Never':
+        return None
+    best: Optional[tuple] = None
+    for node, reasons in verdicts:
+        if any(r['slug'] in INCURABLE_REASONS for r in reasons):
+            continue
+        found = _victims(pod, node, free[node.name], placement, budgets)
+        if found is None:
+            continue
+        victims, violations = found
+        priorities = [_priority(v) for v in victims]
+        # Shifted to be positive, as kube-scheduler does: two victims of priority -10 must not beat one.
+        rank = (violations, max(priorities), sum(p + 2 ** 31 for p in priorities), len(victims), node.name)
+        if best is None or rank < best[0]:
+            best = rank, node, victims
+    return best[1:] if best is not None else None
+
+
+def _evict(victims: list, room: dict, placement: Placement, budgets: _Budgets) -> list:
+    """Take a preemption's victims off their node, and list them for the response."""
+    victims = sorted(victims, key=lambda p: (-_priority(p), p.namespace, p.name))
+    evicts = []
+    for p, violates in zip(victims, budgets.violated_by(victims)):
+        _reserve(room, p, -1)
+        _whole_bytes(room)
+        placement.remove(p)
+        budgets.spend(p)
+        evicts.append({'namespace': p.namespace, 'pod': p.name, 'priority': _priority(p),
+                       'violatesPdb': violates if budgets.checked else None})
+    return evicts
+
+
 def simulate_fit(pod: PodResources, nodes: Iterable[NodeResources], pods: Iterable[PodResources],
-                 extra: Iterable[dict] = ()) -> dict:
+                 extra: Iterable[dict] = (), pdbs: Optional[Iterable[DisruptionBudget]] = None) -> dict:
     """Verdict per node for one hypothetical pod, against the cluster as it is now.
 
+    `preemption` says where it would go by evicting pods when it fits nowhere.
     `extra` are hypothetical_nodes() specs, added to the cluster for this run.
+    `pdbs` None means the PodDisruptionBudgets could not be read.
     """
     all_nodes, all_pods, fake, described = _with_hypothetical(list(extra), list(nodes), list(pods))
     free = free_capacity(all_nodes, all_pods)
@@ -613,8 +781,17 @@ def simulate_fit(pod: PodResources, nodes: Iterable[NodeResources], pods: Iterab
         reasons = filter_node(pod, node, free[node.name], placement)
         results.append({'node': node.name, 'fits': not reasons, 'reasons': reasons,
                         'free': _public_free(free[node.name]), 'hypothetical': node.name in fake})
-    return {'fits': sum(r['fits'] for r in results), 'total': len(results), 'nodes': results,
-            'hypotheticalNodes': described}
+    fits = sum(r['fits'] for r in results)
+    budgets = _Budgets(pdbs)
+    found = None if fits else _preempt(pod, [(n, r['reasons']) for n, r in zip(all_nodes, results)],
+                                       free, placement, budgets)
+    preemption = None
+    if found is not None:
+        node, victims = found
+        preemption = {'node': node.name, 'hypothetical': node.name in fake,
+                      'evicts': _evict(victims, free[node.name], placement, budgets)}
+    return {'fits': fits, 'total': len(results), 'nodes': results, 'preemption': preemption,
+            'pdbsChecked': budgets.checked, 'hypotheticalNodes': described}
 
 
 def _unschedulable_summary(reasons_per_node: list) -> list:
@@ -638,45 +815,77 @@ def _biggest_first(pods: list, alloc: dict) -> list:
     return sorted(pods, key=lambda p: (-max((p.cpu or 0) / max_cpu, (p.memory or 0) / max_memory), p.name))
 
 
-def _bind_best(pod: PodResources, nodes: list, free: dict, placement: Placement, alloc: dict) -> tuple:
-    """Bind `pod` to the passing node with the most headroom left: (node name, []), or (None, reasons per node)."""
+def _queue_order(pods: list, alloc: dict) -> list:
+    """The scheduling queue: highest priority first, then biggest first.
+
+    A run that preempts must bind in this order: a pod it already placed then
+    never has a lower priority than the next one, so it never becomes a victim.
+    """
+    return sorted(_biggest_first(pods, alloc), key=lambda p: -_priority(p))
+
+
+def _bind_best(pod: PodResources, nodes: list, free: dict, placement: Placement, alloc: dict,
+               budgets: Optional[_Budgets] = None) -> tuple:
+    """Bind `pod` to the passing node with the most headroom left: (node name, []), or (None, reasons per node).
+
+    With `budgets`, a pod that no node passes may preempt: (node name, the pods evicted for it, as _evict() lists them).
+    """
     verdicts = [(n, filter_node(pod, n, free[n.name], placement)) for n in nodes]
     passing = [n for n, reasons in verdicts if not reasons]
-    if not passing:
-        return None, [reasons for _, reasons in verdicts]
-    target = max(passing, key=lambda n: (_headroom(pod, alloc[n.name], free[n.name]), n.name))
+    evicts: list = []
+    if passing:
+        target = max(passing, key=lambda n: (_headroom(pod, alloc[n.name], free[n.name]), n.name))
+    else:
+        found = _preempt(pod, verdicts, free, placement, budgets) if budgets is not None else None
+        if found is None or budgets is None:
+            return None, [reasons for _, reasons in verdicts]
+        target, victims = found
+        evicts = _evict(victims, free[target.name], placement, budgets)
     _reserve(free[target.name], pod)
     placement.place(pod, target.name)
-    return target.name, []
+    return target.name, evicts
 
 
-def simulate_pending(nodes: Iterable[NodeResources], pods: Iterable[PodResources], extra: Iterable[dict] = ()) -> dict:
+def _displaced(placements: list) -> int:
+    return sum(len(p['evicts']) for p in placements)
+
+
+def simulate_pending(nodes: Iterable[NodeResources], pods: Iterable[PodResources], extra: Iterable[dict] = (),
+                     pdbs: Optional[Iterable[DisruptionBudget]] = None) -> dict:
     """Where the pods waiting for a node would go, packed like a drain's evicted pods.
 
-    Biggest first, each on the passing node with the most headroom left. Pods
-    held back by schedulingGates are listed, not simulated: the scheduler does
-    not look at them until every gate is removed. `extra` are
-    hypothetical_nodes() specs added to the cluster for this run.
+    Highest priority first, then biggest first, each on the passing node with the
+    most headroom left. A pod that passes none may evict pods of lower priority;
+    those are not placed again. Pods held back by schedulingGates are listed, not
+    simulated: the scheduler does not look at them until every gate is removed.
+    `extra` are hypothetical_nodes() specs added to the cluster for this run.
+    `pdbs` None means the PodDisruptionBudgets could not be read.
     """
     all_nodes, all_pods, fake, described = _with_hypothetical(list(extra), list(nodes), list(pods))
     free = free_capacity(all_nodes, all_pods)
     placement = Placement(all_nodes, all_pods)
     alloc = {n.name: _allocatable(n) for n in all_nodes}
 
+    budgets = _Budgets(pdbs)
+
     unbound = [p for p in all_pods if p.node_name is None]
     gated = [{'pod': p.name, 'namespace': p.namespace, 'gates': list(p.scheduling_gates)}
              for p in unbound if p.scheduling_gates]
     placements, pending = [], []
-    for pod in _biggest_first([p for p in unbound if not p.scheduling_gates], alloc):
-        entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0}
-        target, rejections = _bind_best(pod, all_nodes, free, placement, alloc)
+    for pod in _queue_order([p for p in unbound if not p.scheduling_gates], alloc):
+        entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0,
+                 'priority': _priority(pod)}
+        target, detail = _bind_best(pod, all_nodes, free, placement, alloc, budgets)
         if target is None:
-            pending.append({**entry, 'reasons': _unschedulable_summary(rejections)})
+            pending.append({**entry, 'reasons': _unschedulable_summary(detail)})
         else:
-            placements.append({**entry, 'to': target, 'hypothetical': target in fake})
+            placements.append({**entry, 'to': target, 'hypothetical': target in fake, 'evicts': detail})
 
+    displaced = _displaced(placements)
     return {
-        'fits': not pending,
+        'fits': not pending and not displaced,
+        'displaced': displaced,
+        'pdbsChecked': budgets.checked,
         'total': len(placements) + len(pending),
         'nodes': len(all_nodes),
         'placements': placements,
@@ -690,10 +899,12 @@ def simulate_drain(node_name: str, nodes: Iterable[NodeResources], pods: Iterabl
                    pdbs: Optional[Iterable[DisruptionBudget]] = None, extra: Iterable[dict] = ()) -> Optional[dict]:
     """Re-place every evictable pod of `node_name` onto the rest of the cluster.
 
-    First-fit decreasing: the biggest pods (by dominant share) are placed first,
-    each on the passing node with the most headroom left afterwards. In that order,
-    each eviction draws on the PodDisruptionBudgets selecting the pod; once one is
-    used up, its remaining pods are blocked and stay. `pdbs` None means they could
+    Highest priority first, then first-fit decreasing: the biggest pods (by dominant
+    share) are placed first, each on the passing node with the most headroom left
+    afterwards. A pod that passes none may evict pods of lower priority from the
+    other nodes; those are not placed again. In that order, each eviction draws on
+    the PodDisruptionBudgets selecting the pod; once one is used up, its remaining
+    pods are blocked and stay. `pdbs` None means they could
     not be read, and the result says so. `extra` are hypothetical_nodes() specs the
     pods may also go to. Returns None when the node does not exist.
     """
@@ -701,11 +912,12 @@ def simulate_drain(node_name: str, nodes: Iterable[NodeResources], pods: Iterabl
     if not any(n.name == node_name for n in real):
         return None
     all_nodes, all_pods, fake, described = _with_hypothetical(list(extra), real, list(pods))
-    result = _drain(node_name, all_nodes, all_pods, list(pdbs) if pdbs is not None else None, fake)
+    result = _drain(node_name, all_nodes, all_pods, list(pdbs) if pdbs is not None else None, fake, preempt=True)
     return {**result, 'hypotheticalNodes': described}
 
 
-def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None, fake: Collection = ()) -> dict:
+def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None, fake: Collection = (),
+           preempt: bool = False) -> dict:
     remaining = [n for n in nodes if n.name != node_name]
     free = free_capacity(remaining, pods)
     placement = Placement(remaining, pods)
@@ -720,35 +932,36 @@ def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None,
             evicted.append(pod)
 
     # Evictions from one drain draw on the same budgets; they refill only once the pods are healthy elsewhere.
-    allowance = {(b.namespace, b.name): b.disruptions_allowed for b in pdbs or []}
+    allowance = _Budgets(pdbs)
     placements, pending, blocked = [], [], []
-    for pod in _biggest_first(evicted, alloc):
-        budgets = [b for b in pdbs or []
-                   if b.namespace == pod.namespace and label_selector_matches(b.selector, pod.labels or {})]
+    for pod in (_queue_order if preempt else _biggest_first)(evicted, alloc):
+        budgets = allowance.selecting(pod)
         # The eviction API refuses a pod that more than one budget selects, whatever they allow.
         if len(budgets) > 1:
             blocked.append({'pod': pod.name, 'namespace': pod.namespace, 'pdb': ', '.join(b.name for b in budgets),
                             'disruptionsAllowed': min(b.disruptions_allowed for b in budgets), 'multiplePdbs': True})
             continue
-        exhausted = next((b for b in budgets if allowance[(b.namespace, b.name)] < 1), None)
+        exhausted = next((b for b in budgets if allowance.left[(b.namespace, b.name)] < 1), None)
         if exhausted is not None:
             blocked.append({'pod': pod.name, 'namespace': pod.namespace, 'pdb': exhausted.name,
                             'disruptionsAllowed': exhausted.disruptions_allowed, 'multiplePdbs': False})
             continue
-        for b in budgets:
-            allowance[(b.namespace, b.name)] -= 1
+        allowance.spend(pod)
         entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0,
+                 'priority': _priority(pod),
                  # A naked pod is deleted by the drain and nothing recreates it.
                  'unmanaged': pod.owner_kind is None}
-        target, rejections = _bind_best(pod, remaining, free, placement, alloc)
+        target, detail = _bind_best(pod, remaining, free, placement, alloc, allowance if preempt else None)
         if target is None:
-            pending.append({**entry, 'reasons': _unschedulable_summary(rejections)})
+            pending.append({**entry, 'reasons': _unschedulable_summary(detail)})
             continue
-        placements.append({**entry, 'to': target, 'hypothetical': target in fake})
+        placements.append({**entry, 'to': target, 'hypothetical': target in fake, 'evicts': detail})
 
+    displaced = _displaced(placements)
     return {
         'node': node_name,
-        'fits': not pending,
+        'fits': not pending and not displaced,
+        'displaced': displaced,
         'remainingNodes': len(remaining),
         'placements': placements,
         'pending': pending,
@@ -756,6 +969,65 @@ def _drain(node_name: str, nodes: list, pods: list, pdbs: Optional[list] = None,
         # Pods `kubectl drain` would keep retrying to evict; they stay on the node.
         'blocked': blocked,
         'pdbsChecked': pdbs is not None,
+    }
+
+
+def simulate_outage(by: str, value: str, nodes: Iterable[NodeResources], pods: Iterable[PodResources],
+                    pdbs: Optional[Iterable[DisruptionBudget]] = None) -> Optional[dict]:
+    """Every node whose topology fact `by` (one of TOPOLOGY_FIELDS) is `value` vanishes at once.
+
+    Their pods are packed onto the surviving nodes like a drain's evicted pods, and
+    may evict pods of lower priority there. But an outage asks no PodDisruptionBudget
+    for the pods that go down: `pdbs` only ranks the victims on the surviving nodes,
+    None means they could not be read. A naked pod is lost: nothing recreates it.
+    Pods that were already Pending are left out, so the moved pods get the free
+    room first. Returns None when no node is in the group.
+    """
+    all_nodes, all_pods = list(nodes), list(pods)
+    gone = {n.name for n in all_nodes if node_topology(n.labels)[by] == value}
+    if not gone:
+        return None
+    remaining = [n for n in all_nodes if n.name not in gone]
+    free = free_capacity(remaining, all_pods)
+    placement = Placement(remaining, all_pods)
+    alloc = {n.name: _allocatable(n) for n in remaining}
+
+    budgets = _Budgets(pdbs)
+
+    skipped, lost, moving = [], [], []
+    for pod in (p for p in all_pods if p.node_name in gone):
+        why = DRAIN_SKIPPED_OWNERS.get(pod.owner_kind)
+        if why:
+            skipped.append({'pod': pod.name, 'namespace': pod.namespace, 'from': pod.node_name, 'reason': why})
+        elif pod.owner_kind is None:
+            lost.append({'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0,
+                         'memory': pod.memory or 0, 'from': pod.node_name})
+        else:
+            moving.append(pod)
+
+    placements, pending = [], []
+    for pod in _queue_order(moving, alloc):
+        entry = {'pod': pod.name, 'namespace': pod.namespace, 'cpu': pod.cpu or 0, 'memory': pod.memory or 0,
+                 'priority': _priority(pod), 'from': pod.node_name}
+        target, detail = _bind_best(pod, remaining, free, placement, alloc, budgets)
+        if target is None:
+            pending.append({**entry, 'reasons': _unschedulable_summary(detail)})
+        else:
+            placements.append({**entry, 'to': target, 'evicts': detail})
+
+    displaced = _displaced(placements)
+    return {
+        'by': by,
+        'value': value,
+        'nodes': sorted(gone),
+        'fits': not pending and not displaced,
+        'displaced': displaced,
+        'pdbsChecked': budgets.checked,
+        'remainingNodes': len(remaining),
+        'placements': placements,
+        'pending': pending,
+        'skipped': skipped,
+        'lost': lost,
     }
 
 
@@ -800,7 +1072,8 @@ def simulate_consolidation(nodes: Iterable[NodeResources], pods: Iterable[PodRes
     each against the cluster left by the previous steps. Removing a node only takes
     capacity away, so a node that cannot go alone is never a candidate for the plan.
     Each step gets the budgets afresh: its evicted pods are running again before the
-    next node goes. `pdbs` None means they could not be read.
+    next node goes. `pdbs` None means they could not be read. No drain here preempts:
+    a node whose pods only fit by evicting others is not spare.
     """
     nodes, pods = list(nodes), list(pods)
     pdbs = list(pdbs) if pdbs is not None else None
@@ -851,15 +1124,18 @@ def simulate_consolidation(nodes: Iterable[NodeResources], pods: Iterable[PodRes
 
 
 def simulate_replicas(namespace: str, kind: str, name: str, count: int,
-                      nodes: Iterable[NodeResources], pods: Iterable[PodResources]) -> Optional[dict]:
+                      nodes: Iterable[NodeResources], pods: Iterable[PodResources],
+                      pdbs: Optional[Iterable[DisruptionBudget]] = None) -> Optional[dict]:
     """Place `count` more copies of a workload's pod onto the cluster, one after another.
 
     The workload's first pod by name is the template: its effective requests,
-    nodeSelector, node and pod affinity, and tolerations. Each copy goes to the
-    passing node with the most headroom left, against the room and the pods the
-    previous copies left behind. A copy that fits nowhere changes nothing, so no
-    later copy would fit either, and placement stops there. The first k placements
-    of a run are the run for k. Returns None when no pod belongs to the workload.
+    nodeSelector, node and pod affinity, tolerations and priority. Each copy goes to
+    the passing node with the most headroom left, against the room and the pods the
+    previous copies left behind; when none passes, it may evict pods of lower
+    priority, listed in `evicts` at the copy's index. A copy that fits nowhere changes
+    nothing, so no later copy would fit either, and placement stops there. The first k
+    placements of a run are the run for k. `pdbs` None means the PodDisruptionBudgets
+    could not be read. Returns None when no pod belongs to the workload.
     """
     nodes, pods = list(nodes), list(pods)
     members = [p for p in pods if (p.namespace, p.owner_kind, p.owner_name) == (namespace, kind, name)]
@@ -870,22 +1146,23 @@ def simulate_replicas(namespace: str, kind: str, name: str, count: int,
     placement = Placement(nodes, pods)
     alloc = {n.name: _allocatable(n) for n in nodes}
 
+    budgets = _Budgets(pdbs)
+
     placements: list = []
+    evicts: list = []
     for i in range(count):
         copy = template._replace(name=f'{name}-sim-{i + 1}', node_name=None)
-        passing = [n for n in nodes if not filter_node(copy, n, free[n.name], placement)]
-        if not passing:
+        target, detail = _bind_best(copy, nodes, free, placement, alloc, budgets)
+        if target is None:
             break
-        target = max(passing, key=lambda n: (_headroom(copy, alloc[n.name], free[n.name]), n.name))
-        _reserve(free[target.name], copy)
-        placement.place(copy, target.name)
-        placements.append(target.name)
+        placements.append(target)
+        evicts.append(detail)
 
     placed = Counter(placements)
     # Whether each node could take one more copy: at the stop, why the next replica stays Pending.
     verdicts = [{'node': n.name, 'replicas': placed[n.name],
                  'reasons': filter_node(template, n, free[n.name], placement)} for n in nodes]
-    fits = len(placements) == count
+    displaced = sum(map(len, evicts))
     return {
         'workload': {'namespace': namespace, 'kind': kind, 'name': name},
         'template': {'pod': template.name, 'cpu': template.cpu or 0, 'memory': template.memory or 0,
@@ -894,12 +1171,16 @@ def simulate_replicas(namespace: str, kind: str, name: str, count: int,
                      'nodeAffinity': list(template.node_affinity or []),
                      'podAffinity': list(template.pod_affinity or []),
                      'podAntiAffinity': list(template.pod_anti_affinity or []),
-                     'topologySpread': list(template.topology_spread or [])},
+                     'topologySpread': list(template.topology_spread or []),
+                     'priority': _priority(template), 'priorityClass': template.priority_class},
         'requested': count,
         'placed': len(placements),
-        'fits': fits,
+        'fits': len(placements) == count and not displaced,
+        'displaced': displaced,
+        'pdbsChecked': budgets.checked,
         'total': len(nodes),
         'placements': placements,
+        'evicts': evicts,
         'nodes': verdicts,
-        'pending': [] if fits else _unschedulable_summary([v['reasons'] for v in verdicts]),
+        'pending': [] if len(placements) == count else _unschedulable_summary([v['reasons'] for v in verdicts]),
     }

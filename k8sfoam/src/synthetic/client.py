@@ -50,31 +50,23 @@ class SyntheticCluster():
             return list(self.__budgets)
 
     def get_usage(self) -> Dict[str, Any]:
-        """Generated metrics-server answer: each pod uses a seeded share of its request, redrawn on every churn."""
+        """Generated metrics-server answer: each workload uses a seeded share of its request, and its pods
+        move a little below that on every churn. The peaks therefore settle, as they do for a real workload."""
         with self.__changed:
-            nodes, pods, version = self.__nodes, self.__pods, self.__version
+            pods, version = self.__pods, self.__version
         pod_usage = {}
         for pod in pods:
             if pod.node_name is None:
                 continue
-            rng = random.Random(f'{pod.namespace}/{pod.name}/{version}')  # nosec B311
-            # Mostly under the request, about one pod in ten over it.
-            ratio = rng.uniform(1.0, 1.4) if rng.random() < 0.1 else rng.uniform(0.05, 0.9)
-            pod_usage[f'{pod.namespace}/{pod.name}'] = {
-                # BestEffort pods request nothing but still use a little.
-                'cpu': round((pod.cpu or 0) * ratio) or rng.randint(5, 50),
-                'memory': round((pod.memory or 0) * rng.uniform(0.6, 1.0) * ratio) or rng.randint(10_000, 200_000)}
-        node_usage = {}
-        for node in nodes:
-            # kubelet, the runtime and system daemons outside any pod.
-            used = {'cpu': round((node.cpu or 0) * 0.03), 'memory': round((node.memory or 0) * 0.05)}
-            node_usage[node.name] = used
-        for pod in pods:
-            usage = pod_usage.get(f'{pod.namespace}/{pod.name}')
-            if usage and pod.node_name in node_usage:
-                node_usage[pod.node_name]['cpu'] += usage['cpu']
-                node_usage[pod.node_name]['memory'] += usage['memory']
-        return {'available': True, 'reason': None, 'nodes': node_usage, 'pods': pod_usage}
+            rng = random.Random(f'{pod.namespace}/{pod.owner_kind}/{pod.owner_name or pod.name}')  # nosec B311
+            # Mostly under the request, about one workload in ten over it.
+            ratio = rng.uniform(1.15, 1.5) if rng.random() < 0.1 else rng.uniform(0.05, 0.9)
+            # BestEffort pods request nothing but still use a little.
+            cpu = (pod.cpu or 0) * ratio or rng.randint(5, 50)
+            memory = (pod.memory or 0) * rng.uniform(0.6, 1.0) * ratio or rng.randint(10_000, 200_000)
+            now = random.Random(f'{pod.namespace}/{pod.name}/{version}').uniform(0.9, 1.0)  # nosec B311
+            pod_usage[f'{pod.namespace}/{pod.name}'] = {'cpu': round(cpu * now), 'memory': round(memory * now)}
+        return {'available': True, 'reason': None, 'pods': pod_usage}
 
     def churn(self) -> str:
         """Apply one random change to the cluster and tell the watchers."""

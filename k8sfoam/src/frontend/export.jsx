@@ -227,7 +227,7 @@ function svgToPng(svg, scale) {
 
 const CSV_COLUMNS = [
   "context", "node", "zone", "region", "node_pool", "instance_type", "capacity_type", "namespace", "pod", "qos", "cpu_millicores", "memory_mib",
-  "containers", "init_containers", "findings", "node_warnings", "matched",
+  "containers", "init_containers", "findings", "node_warnings", "matched", "monthly_cost_usd",
 ];
 
 // Column per extended resource: devices as a count under their own name,
@@ -243,10 +243,16 @@ function csvColumns(nodes) {
   return [...CSV_COLUMNS.slice(0, at), ...detectResources(nodes).map(extColumn), ...CSV_COLUMNS.slice(at)];
 }
 
-// One row per pod. `matched` is blank when no query is active.
+// Exported costs are USD rounded to cents; null stays null: an unknown cost is not zero.
+function cents(v) {
+  return v === null ? null : Math.round(v * 100) / 100;
+}
+
+// One row per pod. `matched` is blank when no query is active, `monthly_cost_usd` on an unpriced node.
 function podRows(nodes, match, context) {
   const active = !!(match && match.active);
   const extended = detectResources(nodes);
+  const breakdown = window.k8sPodCost.costBreakdown(nodes);
   const rows = [];
   for (const n of nodes) {
     for (const p of n.pods) {
@@ -272,6 +278,7 @@ function podRows(nodes, match, context) {
         findings: p.findings.join(";"),
         node_warnings: (n.warnings || []).join(";"),
         matched: active ? match.pods.has(p) : "",
+        monthly_cost_usd: breakdown && cents(breakdown.pods.get(p)),
       });
     }
   }
@@ -299,6 +306,8 @@ const APP_VERSION = typeof K8SFOAMS_VERSION === "undefined" ? "dev" : K8SFOAMS_V
 // snapshot.js reads it back; a change of meaning needs its SCHEMA_VERSION bumped.
 function reportJson({ nodes, totals, context, metric, query, match, pendingPods, pricing }) {
   const active = !!(match && match.active);
+  const breakdown = window.k8sPodCost.costBreakdown(nodes);
+  const costRows = groups => groups.map(g => ({ name: g.key, monthly: cents(g.monthly), pods: g.pods, unpricedPods: g.unpriced }));
   return JSON.stringify({
     schemaVersion: window.k8sSnapshot.SCHEMA_VERSION,
     k8sfoamsVersion: APP_VERSION,
@@ -313,6 +322,11 @@ function reportJson({ nodes, totals, context, metric, query, match, pendingPods,
     totals,
     pendingPods: pendingPods || 0,
     pricing: pricing || null,
+    // Whole cluster, whatever the query; null when no node has a price.
+    cost: breakdown && {
+      currency: "USD", monthly: cents(breakdown.monthly), idle: cents(breakdown.idle), unpricedPods: breakdown.unpriced,
+      namespaces: costRows(breakdown.namespaces), workloads: costRows(breakdown.workloads),
+    },
     nodes: nodes.map(n => ({
       name: n.name,
       topology: n.topology,
@@ -324,6 +338,8 @@ function reportJson({ nodes, totals, context, metric, query, match, pendingPods,
       pods: n.pods.map(p => ({
         name: p.name, namespace: p.namespace, owner: p.owner, qos: p.qos, labels: p.labels, hasInit: p.hasInit,
         cpu: p.cpu, mem: p.mem, extended: p.ext, findings: p.findings,
+        priority: p.priority, priorityClass: p.priorityClass, preemptionPolicy: p.preemptionPolicy,
+        monthlyCost: breakdown && cents(breakdown.pods.get(p)),
         ...(active ? { matched: match.pods.has(p) } : {}),
         containers: p.containers,
       })),

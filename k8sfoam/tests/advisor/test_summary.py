@@ -118,6 +118,7 @@ def test_summary_reports_the_simulations(combined, simulations):
 
     assert payload['pending']['unschedulable'] == len(pending['pending'])
     assert payload['pending']['gated'] == len(pending['gated'])
+    assert payload['pending']['wouldFit'] + payload['pending']['wouldFitByEvictingLowerPriority'] == len(pending['placements'])
     assert payload['pending']['podsByReason'] and payload['pending']['namespaces']
     plan = payload['consolidation']['plan']
     assert plan['nodes'] == len(consolidation['plan']) and plan['names'] == [s['node'] for s in consolidation['plan']][:TOP_N]

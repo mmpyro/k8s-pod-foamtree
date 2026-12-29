@@ -141,6 +141,30 @@ def test_simulate_fit_returns_per_node_verdicts(k8s_client, test_client):
     assert verdicts['b']['reasons'][0]['message'] == 'Insufficient CPU: requires 2000m, available 1000m'
 
 
+@pytest.mark.parametrize('budgets, checked', [([], True), (None, False)])
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulators_preempt_with_or_without_readable_budgets(k8s_client, budgets, checked, test_client):
+    # Given: web holds 1 of the 4 CPUs of node a, the only node big enough
+    cluster = simulation_cluster()
+    waiting = PodResources('urgent', None, 4000, 0, [], [], 'default', priority=10, owner_kind='Job', owner_name='urgent')
+    cluster.get_pod_resources.return_value = [*cluster.get_pod_resources.return_value, waiting]
+    cluster.get_disruption_budgets.return_value = budgets
+    k8s_client.return_value = cluster
+
+    # When
+    fit = test_client.post('/simulate/fit', json={'cpu': '4', 'priority': 10})
+    pending = test_client.post('/simulate/pending')
+    replicas = test_client.get('/simulate/replicas/default/Job/urgent?count=1')
+
+    # Then
+    evicts = [{'namespace': '', 'pod': 'web', 'priority': 0, 'violatesPdb': False if checked else None}]
+    assert fit.json['preemption'] == {'node': 'a', 'hypothetical': False, 'evicts': evicts}
+    assert pending.json['placements'][0]['evicts'] == evicts
+    assert replicas.json['evicts'] == [evicts]
+    assert {r.json['pdbsChecked'] for r in (fit, pending, replicas)} == {checked}
+    assert (pending.json['fits'], replicas.json['fits']) == (False, False)
+
+
 @patch('k8sfoam.src.app.K8sClient')
 def test_simulate_fit_checks_extended_resources(k8s_client, test_client):
     # Given
@@ -184,7 +208,9 @@ def affinity_body(*expressions):
     return {'cpu': '1', 'nodeAffinity': [{'matchExpressions': list(expressions)}]}
 
 
-@pytest.mark.parametrize('body', [{'cpu': 'lots'}, {'cpu': '1', 'nodeSelector': ['zone=a']},
+@pytest.mark.parametrize('body', [{'cpu': '1', 'priority': '5'}, {'cpu': '1', 'priority': True},
+                                  {'cpu': '1', 'priority': 1.5}, {'cpu': '1', 'priority': 2 ** 31},
+                                  {'cpu': 'lots'}, {'cpu': '1', 'nodeSelector': ['zone=a']},
                                   {'cpu': '1', 'tolerations': 'all'}, ['cpu'],
                                   {'cpu': '1', 'extended': {'pods': '1'}}, {'cpu': '1', 'extended': {'cpu': '1'}},
                                   {'cpu': '1', 'extended': {'nvidia.com/gpu': 'many'}}, {'extended': ['gpu']},
@@ -291,6 +317,76 @@ def test_simulate_drain_returns_internal_server_error(k8s_client, test_client):
 
     # When
     response = test_client.get('/simulate/drain/a')
+
+    # Then
+    assert response.status_code == 500
+
+
+def zoned_cluster():
+    cluster = simulation_cluster()
+    cluster.get_node_resources.return_value = [
+        NodeResources(name, 4000, float(bitmath.GiB(16).kB), labels={'topology.kubernetes.io/zone': zone})
+        for name, zone in (('a', 'zone-a'), ('b', 'zone-b'))]
+    cluster.get_pod_resources.return_value = [
+        PodResources('web', 'a', 1000, float(bitmath.GiB(1).kB), [], [], owner_kind='ReplicaSet')]
+    return cluster
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_places_the_pods_of_a_lost_zone(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = zoned_cluster()
+
+    # When
+    response = test_client.get('/simulate/outage?by=zone&value=zone-a&context=minikube')
+
+    # Then
+    assert response.status_code == 200
+    k8s_client.assert_any_call('minikube', 500)
+    assert response.json['nodes'] == ['a']
+    assert [(p['from'], p['to']) for p in response.json['placements']] == [('a', 'b')]
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_passes_the_disruption_budgets(k8s_client, test_client):
+    # Given: b is full of a lower priority pod that its budget protects
+    memory = float(bitmath.GiB(1).kB)
+    cluster = k8s_client.return_value = zoned_cluster()
+    cluster.get_pod_resources.return_value = [
+        PodResources('web', 'a', 3000, memory, [], [], 'ns', owner_kind='ReplicaSet', priority=5),
+        PodResources('db', 'b', 3000, memory, [], [], 'ns', owner_kind='ReplicaSet', labels={'app': 'db'})]
+    cluster.get_disruption_budgets.return_value = [
+        DisruptionBudget('db', 'ns', {'matchLabels': {'app': 'db'}, 'matchExpressions': []}, 0)]
+
+    # When
+    result = test_client.get('/simulate/outage?by=zone&value=zone-a').json
+
+    # Then
+    assert (result['fits'], result['displaced'], result['pdbsChecked']) == (False, 1, True)
+    assert result['placements'][0]['evicts'] == [{'namespace': 'ns', 'pod': 'db', 'priority': 0, 'violatesPdb': True}]
+
+
+@pytest.mark.parametrize('query, status', [('', 400), ('by=hostname&value=a', 400), ('by=zone', 400),
+                                           ('by=zone&value=', 400), ('by=zone&value=zone-c', 404)])
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_rejects_bad_groups(k8s_client, query, status, test_client):
+    # Given
+    k8s_client.return_value = zoned_cluster()
+
+    # When
+    response = test_client.get(f'/simulate/outage?{query}')
+
+    # Then
+    assert response.status_code == status
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_outage_returns_internal_server_error(k8s_client, test_client):
+    # Given
+    k8s_client.return_value.get_node_resources.side_effect = Exception('Cannot connect to k8s api')
+
+    # When
+    response = test_client.get('/simulate/outage?by=zone&value=zone-a')
 
     # Then
     assert response.status_code == 500
@@ -465,6 +561,69 @@ def test_simulate_consolidation_returns_internal_server_error(k8s_client, test_c
 
     # Then
     assert response.status_code == 500
+
+
+def usage_answer(**pods):
+    return {'available': True, 'reason': None, 'nodes': {},
+            'pods': {f'/{name}': {'cpu': cpu, 'memory': 1000.0} for name, cpu in pods.items()}}
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_compares_the_plan_before_and_after(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = simulation_cluster()
+    k8s_client.return_value.get_disruption_budgets.return_value = []
+    [pod] = k8s_client.return_value.get_pod_resources()
+    k8s_client.return_value.get_usage.return_value = usage_answer(**{pod.name: 100})
+
+    # When
+    response = test_client.get('/simulate/rightsizing?context=minikube&margin=50')
+    again = test_client.get('/simulate/rightsizing?context=minikube')
+
+    # Then
+    assert response.status_code == 200
+    k8s_client.assert_called_with('minikube', 500)
+    assert response.json['available'] is True and response.json['margin'] == 50
+    assert response.json['window']['samples'] == 1
+    assert response.json['workloads'][0]['suggested']['cpu'] == 150
+    assert response.json['before'] == test_client.get('/simulate/consolidation?context=minikube').json
+    assert response.json['after']['total'] == 2
+    # Only the background thread adds samples from here on.
+    assert again.json['margin'] == 20 and again.json['window']['samples'] == 1
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_says_why_usage_is_unavailable(k8s_client, test_client):
+    # Given
+    k8s_client.return_value = simulation_cluster()
+    k8s_client.return_value.get_usage.return_value = {'available': False, 'reason': 'no metrics-server', 'nodes': {}, 'pods': {}}
+
+    # When
+    response = test_client.get('/simulate/rightsizing')
+
+    # Then
+    assert response.status_code == 200
+    assert response.json['available'] is False and response.json['reason'] == 'no metrics-server'
+    assert response.json['before'] is None and response.json['workloads'] == []
+
+
+@pytest.mark.parametrize('margin', ['', 'x', '-1', '501', 'nan', 'inf'])
+def test_simulate_rightsizing_rejects_a_bad_margin(test_client, margin):
+    # When
+    response = test_client.get('/simulate/rightsizing', query_string={'margin': margin})
+
+    # Then
+    assert response.status_code == 400
+    assert b'margin' in response.data
+
+
+@patch('k8sfoam.src.app.K8sClient')
+def test_simulate_rightsizing_returns_internal_server_error(k8s_client, test_client):
+    # Given
+    k8s_client.return_value.get_node_resources.side_effect = Exception('Cannot connect to k8s api')
+
+    # When / Then
+    assert test_client.get('/simulate/rightsizing').status_code == 500
 
 
 def replica_cluster():
@@ -1221,8 +1380,8 @@ def test_cross_origin_posts_are_refused(test_client, origin, refused):
     # Given
     headers = {'Host': 'localhost:8080', **({'Origin': origin} if origin else {})}
 
-    # When: an empty body fails validation (400) once past the origin check.
-    response = test_client.post('/simulate/fit', json={}, headers=headers)
+    # When: a body that is no object fails validation (400) once past the origin check, before any cluster is read.
+    response = test_client.post('/simulate/fit', json=[], headers=headers)
 
     # Then
     assert (response.status_code == 403) is refused
@@ -1231,7 +1390,7 @@ def test_cross_origin_posts_are_refused(test_client, origin, refused):
 @patch('k8sfoam.src.app.K8sClient')
 def test_usage_returns_metrics_server_answer(k8s_client, test_client):
     # Given
-    answer = {'available': True, 'reason': None, 'nodes': {'n1': {'cpu': 100, 'memory': 2000.0}},
+    answer = {'available': True, 'reason': None,
               'pods': {'shop/web': {'cpu': 50, 'memory': 1000.0}}}
     k8s_client.return_value.get_usage.return_value = answer
 
@@ -1248,7 +1407,7 @@ def test_usage_returns_metrics_server_answer(k8s_client, test_client):
 def test_usage_passes_unavailable_metrics_through(k8s_client, test_client):
     # Given — the UI greys the mode out on this answer
     answer = {'available': False, 'reason': 'metrics.k8s.io answered 404: metrics-server is not installed',
-              'nodes': {}, 'pods': {}}
+              'pods': {}}
     k8s_client.return_value.get_usage.return_value = answer
 
     # When / Then
